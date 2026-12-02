@@ -120,3 +120,26 @@ def test_http_removed_method_is_method_not_found_before_meta() -> None:
     resp = handler.handle(HttpRequest(method="POST", body=body))
     assert resp.status == 404
     assert resp.json()["error"]["code"] == METHOD_NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("server/discover", {}),
+        ("tools/list", {}),
+        ("tools/call", {"name": "health", "arguments": {}}),
+    ],
+)
+def test_stateless_results_carry_result_type_complete(method: str, params: dict[str, Any]) -> None:
+    resp = _server().handle_request(_req(method, FULL_META, **params))
+    assert resp is not None and resp["result"]["resultType"] == "complete"
+
+
+def test_handler_result_type_is_kept() -> None:
+    srv = _server()
+    srv.register_tool(
+        Tool(name="ask", description="Asks", read_only_hint=True),
+        lambda _a: {"resultType": "input_required", "inputRequests": {}},
+    )
+    resp = srv.handle_request(_req("tools/call", FULL_META, name="ask", arguments={}))
+    assert resp is not None and resp["result"]["resultType"] == "input_required"

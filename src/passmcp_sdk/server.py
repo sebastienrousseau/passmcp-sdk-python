@@ -231,7 +231,7 @@ class McpServer:
         caps = self.capabilities()
         info = {"name": self.name, "version": self.version}
         res: dict[str, Any] = {
-            "resultType": "discover",
+            "resultType": "complete",
             "protocolVersion": self.revision,
             "supportedVersions": list(self.supported_versions),
             "serverInfo": info,
@@ -340,6 +340,16 @@ class McpServer:
             return True
         return any(v != REVISION_2026_07_28 for v in self.supported_versions)
 
+    def _is_stateless_request(self, method: str, params: Mapping[str, Any]) -> bool:
+        if self.revision != REVISION_2026_07_28:
+            return False
+        meta = params.get("_meta")
+        return (
+            (isinstance(meta, Mapping) and META_PROTOCOL_VERSION in meta)
+            or method == "server/discover"
+            or not self._accepts_handshake_revisions()
+        )
+
     def request_meta_error(
         self, method: str, params: Mapping[str, Any]
     ) -> JsonRpcError | None:
@@ -349,17 +359,10 @@ class McpServer:
         protocol version, when it is ``server/discover``, or when the server
         declares no handshake revision a client without ``_meta`` could speak.
         """
-        if self.revision != REVISION_2026_07_28:
+        if not self._is_stateless_request(method, params):
             return None
         raw_meta = params.get("_meta")
         meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
-        stateless = (
-            META_PROTOCOL_VERSION in meta
-            or method == "server/discover"
-            or not self._accepts_handshake_revisions()
-        )
-        if not stateless:
-            return None
         missing = []
         if not isinstance(meta.get(META_PROTOCOL_VERSION), str):
             missing.append(META_PROTOCOL_VERSION)
@@ -379,7 +382,10 @@ class McpServer:
             meta_err = self.request_meta_error(method, params)
             if meta_err is not None:
                 raise meta_err
-            return _rpc_result(req_id, target())
+            result = target()
+            if self._is_stateless_request(method, params):
+                result.setdefault("resultType", "complete")
+            return _rpc_result(req_id, result)
         except JsonRpcError as exc:
             return _rpc_error(req_id, exc.code, exc.message, exc.data)
         except Exception as exc:  # noqa: BLE001

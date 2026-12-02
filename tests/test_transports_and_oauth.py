@@ -129,7 +129,7 @@ def test_stdio_framing_notifications_and_malformed_lines() -> None:
     assert len(frames) == 3
     assert frames[0]["error"]["code"] == PARSE_ERROR
     assert frames[1] == {"jsonrpc": "2.0", "id": 1, "result": {}}
-    assert frames[2]["result"]["resultType"] == "discover"
+    assert frames[2]["result"]["resultType"] == "complete"
     assert frames[2]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"] == {
         "name": "demo",
         "version": "0.0.10",
@@ -145,7 +145,7 @@ def test_stdio_in_memory_and_spawned_child_process() -> None:
     srv = _build_test_server()
     with StdioTransport.from_in_memory_server(srv) as mem_tr:
         mem_client = McpClient(mem_tr)
-        assert mem_client.discover()["resultType"] == "discover"
+        assert mem_client.discover()["resultType"] == "complete"
         res = mem_client.call_tool("echo_target", {"endpoint": "https://mcp.example.com/mcp"})
         assert res["structuredContent"] == {"endpoint": "https://mcp.example.com/mcp"}
 
@@ -264,7 +264,7 @@ def test_streamable_http_stateless_headers_and_client() -> None:
     http_client = McpClient.from_http(
         "https://mcp.example.com/mcp", bearer_token="valid-secret", opener=handler.handle
     )
-    assert http_client.ping() == {}
+    assert http_client.ping() == {"resultType": "complete"}
     call_res = http_client.call_tool("echo_target", {"endpoint": "https://a.example/mcp"})
     assert call_res["structuredContent"] == {"endpoint": "https://a.example/mcp"}
 
