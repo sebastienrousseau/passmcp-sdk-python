@@ -14,6 +14,34 @@ release stream with its first signed tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Request `_meta` is required on `2026-07-28`**: a request that names
+  `io.modelcontextprotocol/protocolVersion` in `params._meta`, any
+  `server/discover`, and every request to a server that declares no older
+  revision must also carry `io.modelcontextprotocol/clientCapabilities`, or it
+  is refused with `-32602` (HTTP `400`). Requests from 2025-era clients, which
+  send no `_meta`, are still answered while those revisions are declared.
+  `McpClient` now sends both keys on every request.
+- **Removed methods**: `initialize` and `ping` answer `-32601` when the server
+  declares only `2026-07-28` in `supportedVersions`; unknown and removed methods
+  are `-32601` before `_meta` is judged.
+- **`resultType` and `serverInfo` on every result**: results to `2026-07-28`
+  requests carry `resultType: "complete"` (a handler's own value, such as
+  `"input_required"`, is kept) and `io.modelcontextprotocol/serverInfo` in
+  `_meta`. `server/discover` no longer answers the undefined `"discover"`.
+- **SEP-2549 cache hints everywhere they apply**: `server/discover` and
+  `resources/read` now carry `ttlMs` and `cacheScope` too, and a server built
+  without `CacheHints` emits `ttlMs: 0`, `cacheScope: "private"` instead of
+  nothing. Hints merge into an existing `_meta` instead of replacing it.
+- **`Mcp-Name` header**: `StreamableHttpHandler` refuses an `Mcp-Name` that
+  disagrees with the body's `name` or `uri` (including the `=?base64?...?=`
+  form) with `-32020` and HTTP `400`; `HttpClientTransport` sends it on
+  `tools/call`, `prompts/get` and `resources/read`.
+- **Exact issuer comparison**: `validate_authorization_server_metadata` compares
+  the issuer as an exact string, no longer trimming trailing slashes (RFC 8414
+  section 3.3, RFC 9207).
+
 ## [0.0.10] - 2026-11-13
 
 ### Added
