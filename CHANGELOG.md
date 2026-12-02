@@ -62,6 +62,13 @@ release stream with its first signed tag.
   disagrees with the body's `name` or `uri` (including the `=?base64?...?=`
   form) with `-32020` and HTTP `400`; `HttpClientTransport` sends it on
   `tools/call`, `prompts/get` and `resources/read`.
+- **Malformed input is an error, not an exception**: an `Mcp-Name` whose
+  `=?base64?...?=` sentinel holds non-ASCII characters raised `ValueError`
+  out of `StreamableHttpHandler.handle` (it is now a `-32020` mismatch); a
+  request target `urlsplit` cannot parse raised out of the RFC 9728 metadata
+  route on a handler built with `protected_resource_metadata`; and a URL with
+  a malformed bracketed host raised `ValueError` instead of `OAuthError` from
+  the RFC 9728 and RFC 8414 helpers. Found by the new fuzz targets.
 - **Exact issuer comparison**: `validate_authorization_server_metadata` compares
   the issuer as an exact string, no longer trimming trailing slashes (RFC 8414
   section 3.3, RFC 9207).

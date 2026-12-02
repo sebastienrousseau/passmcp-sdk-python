@@ -14,7 +14,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 PKCE_UNRESERVED_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 AUTH_PARAM_RE = re.compile(r'([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|([^\s,]+))')
@@ -143,18 +143,26 @@ def parse_bearer_challenge(header_value: str) -> BearerChallenge:
     )
 
 
+def _split_url(url: str, label: str) -> SplitResult:
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError as exc:  # urlsplit rejects a malformed bracketed host
+        raise OAuthError(f"{label} is not a valid URL: {url!r}") from exc
+    return parts
+
+
+def _is_http_loopback(parts: SplitResult) -> bool:
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "http" and host in {"127.0.0.1", "localhost", "::1"}
+
+
 def _parse_https_url(
     url: str, label: str, *, allow_http_loopback: bool = False
 ) -> tuple[str, str, str]:
     if not isinstance(url, str) or not url.strip():
         raise OAuthError(f"{label} must be a non-empty URL")
-    parts = urlsplit(url.strip())
-    host = (parts.hostname or "").lower()
-    loopback = (
-        allow_http_loopback
-        and parts.scheme == "http"
-        and host in {"127.0.0.1", "localhost", "::1"}
-    )
+    parts = _split_url(url, label)
+    loopback = allow_http_loopback and _is_http_loopback(parts)
     if (parts.scheme != "https" and not loopback) or not parts.netloc:
         raise OAuthError(f"{label} must use https:// (got {url!r})")
     if parts.query or parts.fragment:

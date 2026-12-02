@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -103,7 +102,10 @@ def decode_header_value(value: str) -> str | None:
     inner = value[len(_B64_PREFIX) : -len(_B64_SUFFIX)]
     try:
         return base64.b64decode(inner, validate=True).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError):
+    except ValueError:
+        # binascii.Error for bad Base64, a bare ValueError for non-ASCII
+        # input, UnicodeDecodeError for bytes that are not UTF-8: all three
+        # are ValueError, and all three mean the header does not decode.
         return None
 
 

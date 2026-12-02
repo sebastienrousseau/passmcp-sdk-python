@@ -160,7 +160,11 @@ class StreamableHttpHandler:
         prm = self.protected_resource_metadata
         if prm is None or req.method.upper() != "GET":
             return None
-        if urlsplit(req.path).path not in self._prm_paths:
+        try:
+            path = urlsplit(req.path).path
+        except ValueError:  # an unparsable request target is not this document
+            return None
+        if path not in self._prm_paths:
             return None
         return HttpResponse(
             status=200, headers={"Content-Type": "application/json"}, body=prm.to_json()
