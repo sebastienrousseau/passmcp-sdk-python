@@ -151,30 +151,44 @@ def _check_name_header(req: HttpRequest, decoded: Any) -> HttpResponse | None:
     )
 
 
-def _check_stateless_headers(req: HttpRequest, decoded: Any) -> HttpResponse | None:
-    proto_hdr = req.header("MCP-Protocol-Version")
+def _check_method_header(req: HttpRequest, body: Mapping[str, Any]) -> HttpResponse | None:
     method_hdr = req.header("MCP-Method")
-    if proto_hdr != REVISION_2026_07_28 and method_hdr is None and req.header("Mcp-Name") is None:
+    if method_hdr is None or method_hdr == body.get("method"):
         return None
-    req_id = decoded.get("id") if isinstance(decoded, Mapping) else None
-    body_method = decoded.get("method") if isinstance(decoded, Mapping) else None
-    if method_hdr is not None and method_hdr != body_method:
-        return _json_response(
-            400,
-            _rpc_err_body(req_id, HEADER_MISMATCH, "MCP-Method header disagrees with body method"),
-        )
-    if proto_hdr is not None and isinstance(decoded, Mapping):
-        params = decoded.get("params")
-        meta = params.get("_meta") if isinstance(params, Mapping) else None
-        body_ver = meta.get(META_PROTOCOL_VERSION) if isinstance(meta, Mapping) else None
-        if isinstance(body_ver, str) and body_ver != proto_hdr:
-            return _json_response(
-                400,
-                _rpc_err_body(
-                    req_id, HEADER_MISMATCH, "MCP-Protocol-Version disagrees with _meta"
-                ),
-            )
-    return _check_name_header(req, decoded)
+    return _json_response(
+        400,
+        _rpc_err_body(
+            body.get("id"), HEADER_MISMATCH, "MCP-Method header disagrees with body method"
+        ),
+    )
+
+
+def _check_version_header(req: HttpRequest, body: Mapping[str, Any]) -> HttpResponse | None:
+    proto_hdr = req.header("MCP-Protocol-Version")
+    params = body.get("params")
+    meta = params.get("_meta") if isinstance(params, Mapping) else None
+    body_ver = meta.get(META_PROTOCOL_VERSION) if isinstance(meta, Mapping) else None
+    if proto_hdr is None or not isinstance(body_ver, str) or body_ver == proto_hdr:
+        return None
+    return _json_response(
+        400,
+        _rpc_err_body(body.get("id"), HEADER_MISMATCH, "MCP-Protocol-Version disagrees with _meta"),
+    )
+
+
+def _check_stateless_headers(req: HttpRequest, decoded: Any) -> HttpResponse | None:
+    if (
+        req.header("MCP-Protocol-Version") != REVISION_2026_07_28
+        and req.header("MCP-Method") is None
+        and req.header("Mcp-Name") is None
+    ):
+        return None
+    body: Mapping[str, Any] = decoded if isinstance(decoded, Mapping) else {}
+    return (
+        _check_method_header(req, body)
+        or _check_version_header(req, body)
+        or _check_name_header(req, decoded)
+    )
 
 
 def _is_meta_error(server: McpServer, decoded: Mapping[str, Any]) -> bool:
@@ -385,7 +399,7 @@ class HttpClientTransport:
         self._opener = opener if opener is not None else _urllib_opener(timeout=timeout)
         self.session_id: str | None = None
 
-    def __call__(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+    def _headers_for(self, payload: dict[str, Any]) -> dict[str, str]:
         hdrs: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -402,6 +416,10 @@ class HttpClientTransport:
             target = _target_name(payload)
             if target is not None:
                 hdrs["Mcp-Name"] = encode_header_value(target)
+        return hdrs
+
+    def __call__(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        hdrs = self._headers_for(payload)
         resp = self._opener(
             HttpRequest(
                 method="POST",

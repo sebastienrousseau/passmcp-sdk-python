@@ -98,6 +98,11 @@ def _rpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict[s
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
 
 
+def _is_valid_envelope(req: Mapping[str, Any]) -> bool:
+    method = req.get("method")
+    return req.get("jsonrpc") == "2.0" and isinstance(method, str) and bool(method.strip())
+
+
 def _format_tool_output(tool: Tool, output: Any) -> dict[str, Any]:
     if isinstance(output, CallToolResult):
         return output.to_wire()
@@ -436,7 +441,7 @@ class McpServer:
         has_id = "id" in req
         req_id = req.get("id")
         method = req.get("method")
-        if req.get("jsonrpc") != "2.0" or not isinstance(method, str) or not method.strip():
+        if not _is_valid_envelope(req) or not isinstance(method, str):
             return _rpc_error(req_id, INVALID_REQUEST, "Invalid Request")
         raw_params = req.get("params")
         if raw_params is not None and not isinstance(raw_params, Mapping):

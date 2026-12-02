@@ -236,6 +236,13 @@ def validate_protected_resource_metadata(
     )
 
 
+def _required_str(doc: Mapping[str, Any], key: str) -> str:
+    value = doc.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise OAuthError(f"Authorization Server Metadata is missing {key!r}")
+    return value
+
+
 def validate_authorization_server_metadata(
     raw: bytes | str | Mapping[str, Any], expected_issuer: str | None = None
 ) -> AuthorizationServerMetadata:
@@ -249,12 +256,8 @@ def validate_authorization_server_metadata(
     # as plain strings with no trailing-slash trimming or case folding.
     if expected_issuer is not None and issuer != expected_issuer:
         raise OAuthError(f"Issuer mismatch: got {issuer!r}, expected {expected_issuer!r}")
-    auth_ep = doc.get("authorization_endpoint")
-    token_ep = doc.get("token_endpoint")
-    if not isinstance(auth_ep, str) or not auth_ep.strip():
-        raise OAuthError("Authorization Server Metadata is missing 'authorization_endpoint'")
-    if not isinstance(token_ep, str) or not token_ep.strip():
-        raise OAuthError("Authorization Server Metadata is missing 'token_endpoint'")
+    auth_ep = _required_str(doc, "authorization_endpoint")
+    token_ep = _required_str(doc, "token_endpoint")
     _parse_https_url(auth_ep, "authorization_endpoint", allow_http_loopback=True)
     _parse_https_url(token_ep, "token_endpoint", allow_http_loopback=True)
     methods = _str_tuple(doc, "code_challenge_methods_supported")
