@@ -13,7 +13,14 @@ from passmcp_sdk.attestation import NoSuchCheckError, Statement
 from passmcp_sdk.http_transport import HttpClientTransport, HttpOpener
 from passmcp_sdk.server import McpServer
 from passmcp_sdk.stdio import StdioTransport
-from passmcp_sdk.types import METHOD_NOT_FOUND, REVISION_2026_07_28, JsonRpcError, Tool
+from passmcp_sdk.types import (
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
+    METHOD_NOT_FOUND,
+    REVISION_2026_07_28,
+    JsonRpcError,
+    Tool,
+)
 
 TransportCallable = Callable[[dict[str, Any]], dict[str, Any] | None]
 
@@ -107,6 +114,9 @@ class McpClient:
         self.policy = policy if policy is not None else Policy()
         self._next_id = 0
         self._tools_cache: dict[str, Tool] | None = None
+        # 2026-07-28 requests carry their protocol version and capabilities in
+        # params._meta; cleared when discover() falls back to initialize.
+        self._stateless = True
 
     @classmethod
     def from_server(
@@ -170,6 +180,13 @@ class McpClient:
         self.policy.check_target(self.transport_kind, self.endpoint)
         self._next_id += 1
         envelope: dict[str, Any] = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
+        if self._stateless:
+            params = dict(params or {})
+            params["_meta"] = {
+                **dict(params.get("_meta") or {}),
+                META_PROTOCOL_VERSION: REVISION_2026_07_28,
+                META_CLIENT_CAPABILITIES: {},
+            }
         if params is not None:
             envelope["params"] = params
         response = self._send(envelope)
@@ -197,6 +214,7 @@ class McpClient:
         except JsonRpcError as exc:
             if exc.code != METHOD_NOT_FOUND:
                 raise
+        self._stateless = False
         init_res = self._call(
             "initialize",
             {

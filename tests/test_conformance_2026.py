@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Sebastien Rousseau <sebastian.rousseau@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+
+"""MCP 2026-07-28 request _meta, result envelope, and routing header conformance."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from passmcp_sdk import (
+    INVALID_PARAMS,
+    McpServer,
+    Tool,
+)
+from passmcp_sdk.http_transport import HttpRequest, StreamableHttpHandler
+
+PV = "io.modelcontextprotocol/protocolVersion"
+CAPS = "io.modelcontextprotocol/clientCapabilities"
+FULL_META = {PV: "2026-07-28", CAPS: {}}
+
+
+def _server(**kwargs: Any) -> McpServer:
+    srv = McpServer(name="conf", version="0.0.11", **kwargs)
+    health = Tool(name="health", description="Health", read_only_hint=True)
+    srv.register_tool(health, lambda _a: "ok")
+    return srv
+
+
+def _req(method: str, meta: dict[str, Any] | None, **params: Any) -> dict[str, Any]:
+    body: dict[str, Any] = dict(params)
+    if meta is not None:
+        body["_meta"] = meta
+    return {"jsonrpc": "2.0", "id": 1, "method": method, "params": body}
+
+
+def test_stateless_request_without_client_capabilities_is_rejected() -> None:
+    srv = _server()
+    resp = srv.handle_request(_req("tools/list", {PV: "2026-07-28"}))
+    assert resp is not None
+    assert resp["error"]["code"] == INVALID_PARAMS
+    assert CAPS in resp["error"]["message"]
+
+
+def test_server_discover_without_meta_is_rejected() -> None:
+    resp = _server().handle_request(_req("server/discover", None))
+    assert resp is not None and resp["error"]["code"] == INVALID_PARAMS
+
+
+def test_stateless_request_with_full_meta_is_answered() -> None:
+    resp = _server().handle_request(_req("tools/list", FULL_META))
+    assert resp is not None and "result" in resp
+
+
+def test_legacy_request_without_meta_still_answered() -> None:
+    resp = _server().handle_request({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert resp == {"jsonrpc": "2.0", "id": 1, "result": {}}
+
+
+def test_stateless_only_server_rejects_request_without_meta() -> None:
+    srv = _server(supported_versions=("2026-07-28",))
+    resp = srv.handle_request(_req("tools/list", None))
+    assert resp is not None and resp["error"]["code"] == INVALID_PARAMS
+
+
+def test_http_missing_meta_is_400() -> None:
+    handler = StreamableHttpHandler(_server())
+    body = json.dumps(_req("tools/list", {PV: "2026-07-28"})).encode()
+    resp = handler.handle(
+        HttpRequest(
+            method="POST",
+            headers={"MCP-Protocol-Version": "2026-07-28", "MCP-Method": "tools/list"},
+            body=body,
+        )
+    )
+    assert resp.status == 400
+    assert resp.json()["error"]["code"] == INVALID_PARAMS
+
+
+def test_client_sends_protocol_meta_on_every_request() -> None:
+    from passmcp_sdk import McpClient
+
+    sent: list[dict[str, Any]] = []
+    srv = _server()
+
+    def transport(envelope: dict[str, Any]) -> dict[str, Any] | None:
+        sent.append(envelope)
+        return srv.handle_request(envelope)
+
+    client = McpClient(transport)
+    client.discover()
+    client.list_tools()
+    assert sent and all(env["params"]["_meta"] == FULL_META for env in sent)

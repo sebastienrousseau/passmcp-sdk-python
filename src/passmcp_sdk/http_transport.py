@@ -121,6 +121,22 @@ def _check_stateless_headers(req: HttpRequest, decoded: Any) -> HttpResponse | N
     return None
 
 
+def _meta_rejection(server: McpServer, decoded: Any) -> HttpResponse | None:
+    """Answer HTTP 400 with -32602 for a request whose required _meta is incomplete."""
+    if not isinstance(decoded, Mapping) or "id" not in decoded:
+        return None
+    method = decoded.get("method")
+    params = decoded.get("params")
+    if not isinstance(method, str) or not isinstance(params, Mapping | None):
+        return None
+    err = server.request_meta_error(method, params or {})
+    if err is None:
+        return None
+    return _json_response(
+        400, {"jsonrpc": "2.0", "id": decoded.get("id"), "error": err.to_wire()}
+    )
+
+
 class StreamableHttpHandler:
     """Conforming Streamable HTTP processor with OriginGuard, Bearer auth, and sessions."""
 
@@ -205,6 +221,9 @@ class StreamableHttpHandler:
         sess_err, resp_headers = self._check_session(req, decoded)
         if sess_err is not None:
             return sess_err
+        meta_err = _meta_rejection(self.server, decoded)
+        if meta_err is not None:
+            return meta_err
         rpc_resp = self.server.handle_request(decoded)
         if rpc_resp is None:
             return HttpResponse(status=202, headers=resp_headers, body=b"")

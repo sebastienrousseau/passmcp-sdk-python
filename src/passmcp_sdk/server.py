@@ -16,6 +16,8 @@ from passmcp_sdk.types import (
     INVALID_PARAMS,
     INVALID_REQUEST,
     LEGACY_RESOURCE_NOT_FOUND,
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
     META_SERVER_INFO,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
@@ -330,6 +332,53 @@ class McpServer:
                 )
         return _format_prompt_output(prompt.description, handler(args))
 
+    def _accepts_handshake_revisions(self) -> bool:
+        return any(v != REVISION_2026_07_28 for v in self.supported_versions)
+
+    def request_meta_error(
+        self, method: str, params: Mapping[str, Any]
+    ) -> JsonRpcError | None:
+        """Return the -32602 error for a 2026-07-28 request whose _meta is incomplete.
+
+        A request is held to the stateless revision when its ``_meta`` names a
+        protocol version, when it is ``server/discover``, or when the server
+        declares no handshake revision a client without ``_meta`` could speak.
+        """
+        if self.revision != REVISION_2026_07_28:
+            return None
+        raw_meta = params.get("_meta")
+        meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
+        stateless = (
+            META_PROTOCOL_VERSION in meta
+            or method == "server/discover"
+            or not self._accepts_handshake_revisions()
+        )
+        if not stateless:
+            return None
+        missing = []
+        if not isinstance(meta.get(META_PROTOCOL_VERSION), str):
+            missing.append(META_PROTOCOL_VERSION)
+        if not isinstance(meta.get(META_CLIENT_CAPABILITIES), Mapping):
+            missing.append(META_CLIENT_CAPABILITIES)
+        if not missing:
+            return None
+        return JsonRpcError(
+            INVALID_PARAMS,
+            "Invalid params: _meta is missing " + ", ".join(missing),
+            {"missing": missing},
+        )
+
+    def _respond(self, req_id: Any, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            meta_err = self.request_meta_error(method, params)
+            if meta_err is not None:
+                raise meta_err
+            return _rpc_result(req_id, self._dispatch(method, params))
+        except JsonRpcError as exc:
+            return _rpc_error(req_id, exc.code, exc.message, exc.data)
+        except Exception as exc:  # noqa: BLE001
+            return _rpc_error(req_id, INTERNAL_ERROR, f"Internal error: {exc}")
+
     def _dispatch(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         routes: dict[str, Callable[[], dict[str, Any]]] = {
             "initialize": lambda: self._handle_initialize(params),
@@ -367,12 +416,7 @@ class McpServer:
             return None
         if method == "notifications/initialized":
             return _rpc_result(req_id, {})
-        try:
-            return _rpc_result(req_id, self._dispatch(method, params))
-        except JsonRpcError as exc:
-            return _rpc_error(req_id, exc.code, exc.message, exc.data)
-        except Exception as exc:  # noqa: BLE001
-            return _rpc_error(req_id, INTERNAL_ERROR, f"Internal error: {exc}")
+        return self._respond(req_id, method, params)
 
     def handle_json(self, raw: bytes | str) -> str | None:
         """Parse and dispatch a raw JSON-RPC 2.0 payload; returns None for notifications."""

@@ -33,6 +33,11 @@ from passmcp_sdk import (
     parse_statement,
 )
 
+STATELESS_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
 FIXTURE_PATH = Path(__file__).resolve().parent.parent / "testdata" / "statement.json"
 
 
@@ -42,7 +47,14 @@ def test_undeclared_capabilities_omitted_and_rejected() -> None:
     assert init is not None
     assert init["result"]["capabilities"] == {}
 
-    disc = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "server/discover"})
+    disc = srv.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "server/discover",
+            "params": {"_meta": STATELESS_META},
+        }
+    )
     assert disc is not None
     assert disc["result"]["capabilities"] == {}
     assert "tools" not in disc["result"]
@@ -169,7 +181,14 @@ def test_sep_2549_cache_hints_validation_and_list_emission() -> None:
         assert resp is not None
         assert resp["result"]["_meta"] == {"ttlMs": 0, "cacheScope": "public"}
 
-    disc = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "server/discover"})
+    disc = srv.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "server/discover",
+            "params": {"_meta": STATELESS_META},
+        }
+    )
     assert disc is not None
     assert set(disc["result"]["capabilities"].keys()) == {"tools", "resources", "prompts"}
     assert len(disc["result"]["tools"]) == 1

@@ -28,6 +28,7 @@ HEADER_MISMATCH = -32020
 
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 
 
 class JsonRpcError(Exception):
