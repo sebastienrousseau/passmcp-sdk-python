@@ -118,3 +118,50 @@ jobs:
           set -euo pipefail
           gh release create "${TAG}" --title "passmcp-sdk-python ${TAG#v}" \
             --notes-file notes.md --verify-tag dist/*
+
+  # The sdist and wheel go to PyPI through trusted publishing: PyPI accepts
+  # an OIDC token minted for this workflow, this job and the `pypi`
+  # environment, so no API token exists to leak. Tag pushes only, after the
+  # release job has verified the tag; never on a pull request or a dry run.
+  pypi:
+    name: Publish to PyPI
+    needs: release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/passmcp-sdk/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          show-progress: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # setuptools is the build backend pyproject.toml already names. The
+      # PEP 517 hooks are called directly, so no build frontend is
+      # installed, and setuptools itself is pinned by hash.
+      - name: Build the sdist and wheel
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes --no-deps -r requirements-release.txt
+          python -c 'from setuptools import build_meta as b; b.build_sdist("pypi-dist"); b.build_wheel("pypi-dist")'
+          ls pypi-dist
+          test -f "pypi-dist/passmcp_sdk-${TAG#v}.tar.gz"
+          test -f "pypi-dist/passmcp_sdk-${TAG#v}-py3-none-any.whl"
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi-dist/

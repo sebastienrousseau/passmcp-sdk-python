@@ -1,7 +1,7 @@
 <!-- SPDX-FileCopyrightText: 2026 Sebastien Rousseau <sebastian.rousseau@gmail.com> -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# 0002 - CI-only dependencies for fuzzing and release provenance
+# 0002 - CI-only dependencies for fuzzing, release provenance and PyPI
 
 **Status:** Accepted · **Date:** 2026-12-02
 
@@ -28,6 +28,8 @@ package, and none enters a lockfile users resolve.
 | ClusterFuzzLite `build_fuzzers` and `run_fuzzers` actions | `.github/workflows/cflite_pr.yml` | Google | Commit `884713a6c30a92e5e8544c39945cd7cb630abcd1` (tag `v1`) |
 | `gcr.io/oss-fuzz-base/base-builder-python` | `.clusterfuzzlite/Dockerfile` | Google (OSS-Fuzz) | Image digest; Dependabot proposes updates |
 | `actions/attest-build-provenance` | `.github/workflows/release.yml` | GitHub | Commit `4d101475d8b20a2381f78447822ac1eab6504dd8` (v4.2.2) |
+| `pypa/gh-action-pypi-publish` (trusted publishing to PyPI) | `.github/workflows/release.yml`, job `pypi` | PyPA | Commit `7245906fb61fa33a13554f9d5fb856fe61758086` (v1.14.3) |
+| setuptools (the build backend `pyproject.toml` already names) | `.github/workflows/release.yml`, job `pypi` | PyPA | `requirements-release.txt`, version and SHA-256 |
 
 ClusterFuzzLite is preferred over a fuzzer we run ourselves because it is
 Google's recommended path for fuzzing in CI. OpenSSF Scorecard's Fuzzing
@@ -38,7 +40,17 @@ stay importable and every past crasher stays fixed on each `make check`.
 
 The GitHub Advisory Database listed no advisories for `atheris` (pip),
 `actions/attest-build-provenance` or `google/clusterfuzzlite` (actions)
-when this was recorded.
+when this was recorded. It lists two for `pypa/gh-action-pypi-publish`,
+both fixed in the pinned v1.14.3: GHSA-5xjx-3w67-w9x9 (critical, a revoked
+CA in the Sigstore chain, fixed in 1.14.3) and GHSA-vxmw-7h4f-hqxh (low,
+expression injection, fixed in 1.13.0).
+
+PyPI publishing (approved the same day) uses trusted publishing: the
+`pypi` job in `release.yml` runs only on a `v*` tag push, after the
+release job has verified the tag, in the `pypi` environment with
+`id-token: write`. No PyPI token is stored. The sdist and wheel are built
+by calling setuptools' PEP 517 hooks directly, so no build frontend is
+added.
 
 ## Consequences
 
