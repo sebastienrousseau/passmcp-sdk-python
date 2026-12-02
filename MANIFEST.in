@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Sebastien Rousseau <sebastian.rousseau@gmail.com>
+# SPDX-License-Identifier: Apache-2.0
+#
+# The sdist carries tests/, so it also carries what they read: the
+# attestation fixtures, the example servers and the fuzz targets with
+# their seed corpora. None of it goes into the wheel.
+graft testdata
+graft examples
+graft fuzz
+global-exclude *.py[cod]
+prune **/__pycache__

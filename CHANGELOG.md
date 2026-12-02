@@ -28,6 +28,8 @@ release stream with its first signed tag.
 - **PyPI publishing**: a `v*` tag now also builds the `passmcp-sdk` sdist
   and wheel and publishes them to PyPI with trusted publishing (no stored
   token), from the `pypi` job of `release.yml` in the `pypi` environment.
+  The sdist carries `testdata/`, `examples/` and `fuzz/`, so its test suite
+  runs from the unpacked archive; the wheel holds only the package.
 - **Fuzzing with ClusterFuzzLite**: Atheris targets for JSON-RPC dispatch,
   the Streamable HTTP handler and the OAuth parsers (`fuzz/`), built with
   OSS-Fuzz's Python builder and run for five minutes on every pull request.
