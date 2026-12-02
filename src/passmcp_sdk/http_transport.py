@@ -10,80 +10,39 @@ import secrets
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from typing import Any
+from urllib.parse import urlsplit
 
-from passmcp_sdk.oauth import build_bearer_challenge
+from passmcp_sdk.http_wire import (
+    HttpRequest,
+    HttpResponse,
+    _check_stateless_headers,
+    _json_response,
+    _rpc_err_body,
+    _target_name,
+    encode_header_value,
+)
+from passmcp_sdk.oauth import (
+    ProtectedResourceMetadata,
+    build_bearer_challenge,
+    protected_resource_metadata_urls,
+    validate_protected_resource_metadata,
+)
 from passmcp_sdk.server import McpServer, OriginGuard
 from passmcp_sdk.types import (
     HEADER_MISMATCH,
+    INVALID_PARAMS,
     INVALID_REQUEST,
-    META_PROTOCOL_VERSION,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     REVISION_2026_07_28,
+    UNSUPPORTED_PROTOCOL_VERSION,
     JsonRpcError,
 )
 
 BearerValidator = Callable[[str], bool]
 HttpOpener = Callable[["HttpRequest"], "HttpResponse"]
-
-
-@dataclass(frozen=True)
-class HttpRequest:
-    """Pure in-memory Streamable HTTP request representation."""
-
-    method: str
-    headers: Mapping[str, str] = field(default_factory=dict)
-    body: bytes = b""
-    path: str = "/mcp"
-
-    def header(self, name: str) -> str | None:
-        target = name.lower()
-        for key, val in self.headers.items():
-            if key.lower() == target:
-                return val
-        return None
-
-
-@dataclass(frozen=True)
-class HttpResponse:
-    """Pure in-memory Streamable HTTP response representation."""
-
-    status: int
-    headers: Mapping[str, str] = field(default_factory=dict)
-    body: bytes = b""
-
-    def header(self, name: str) -> str | None:
-        target = name.lower()
-        for key, val in self.headers.items():
-            if key.lower() == target:
-                return val
-        return None
-
-    def json(self) -> dict[str, Any]:
-        decoded = json.loads(self.body.decode("utf-8"))
-        if not isinstance(decoded, dict):
-            raise ValueError("HTTP response JSON is not an object")
-        return decoded
-
-
-def _json_response(
-    status: int, payload: Mapping[str, Any], extra_headers: Mapping[str, str] | None = None
-) -> HttpResponse:
-    headers = {"Content-Type": "application/json"}
-    if extra_headers:
-        headers.update(extra_headers)
-    return HttpResponse(
-        status=status,
-        headers=headers,
-        body=json.dumps(payload).encode("utf-8"),
-    )
-
-
-def _rpc_err_body(req_id: Any, code: int, message: str) -> dict[str, Any]:
-    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
 def _extract_bearer_token(auth_header: str | None) -> str | None:
@@ -95,30 +54,61 @@ def _extract_bearer_token(auth_header: str | None) -> str | None:
     return parts[1].strip()
 
 
-def _check_stateless_headers(req: HttpRequest, decoded: Any) -> HttpResponse | None:
-    proto_hdr = req.header("MCP-Protocol-Version")
-    method_hdr = req.header("MCP-Method")
-    if proto_hdr != REVISION_2026_07_28 and method_hdr is None:
-        return None
-    req_id = decoded.get("id") if isinstance(decoded, Mapping) else None
-    body_method = decoded.get("method") if isinstance(decoded, Mapping) else None
-    if method_hdr is not None and method_hdr != body_method:
-        return _json_response(
-            400,
-            _rpc_err_body(req_id, HEADER_MISMATCH, "MCP-Method header disagrees with body method"),
+def _select_era(
+    server: McpServer, req: HttpRequest, decoded: Any
+) -> tuple[HttpResponse | None, bool | None]:
+    """Pick the era of one POST on a 2026-07-28 server, or refuse it.
+
+    ``initialize`` opens the legacy era and predates the version header.
+    Every other POST must name its version in ``MCP-Protocol-Version``
+    (400 + -32020 when absent); a version the server does not implement is
+    400 + -32022. A handshake version selects legacy semantics; 2026-07-28
+    holds the request to its ``_meta``. The era is never inferred from
+    another client's ``initialize``.
+    """
+    if server.revision != REVISION_2026_07_28 or not isinstance(decoded, Mapping):
+        return None, None
+    if decoded.get("method") == "initialize":
+        return None, True
+    req_id = decoded.get("id")
+    version = req.header("MCP-Protocol-Version")
+    if version is None:
+        body = _rpc_err_body(req_id, HEADER_MISMATCH, "MCP-Protocol-Version header is required")
+        return _json_response(400, body), False
+    if version not in server.supported_versions:
+        err = JsonRpcError(
+            UNSUPPORTED_PROTOCOL_VERSION,
+            "Unsupported protocol version",
+            {"supported": list(server.supported_versions), "requested": version},
         )
-    if proto_hdr is not None and isinstance(decoded, Mapping):
-        params = decoded.get("params")
-        meta = params.get("_meta") if isinstance(params, Mapping) else None
-        body_ver = meta.get(META_PROTOCOL_VERSION) if isinstance(meta, Mapping) else None
-        if isinstance(body_ver, str) and body_ver != proto_hdr:
-            return _json_response(
-                400,
-                _rpc_err_body(
-                    req_id, HEADER_MISMATCH, "MCP-Protocol-Version disagrees with _meta"
-                ),
-            )
-    return None
+        return _json_response(400, {"jsonrpc": "2.0", "id": req_id, "error": err.to_wire()}), False
+    return None, version != REVISION_2026_07_28
+
+
+def _is_meta_error(server: McpServer, decoded: Mapping[str, Any], legacy: bool | None) -> bool:
+    """Report whether an error answer was the 2026-07-28 _meta refusal."""
+    method = decoded.get("method")
+    params = decoded.get("params")
+    if not isinstance(method, str) or not isinstance(params, Mapping | None):
+        return False
+    return server.request_meta_error(method, params or {}, legacy=legacy) is not None
+
+
+def _rpc_http_status(
+    server: McpServer, decoded: Any, rpc_resp: Mapping[str, Any], legacy: bool | None
+) -> int:
+    err = rpc_resp.get("error")
+    if server.revision != REVISION_2026_07_28 or not isinstance(err, Mapping):
+        return 200
+    if err.get("code") == METHOD_NOT_FOUND:
+        return 404
+    # The route exists (else -32601) and _meta is checked before any handler
+    # runs, so a -32602 or -32022 here from the _meta check is that refusal:
+    # HTTP 400.
+    meta_codes = (INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION)
+    if err.get("code") in meta_codes and _is_meta_error(server, decoded, legacy):
+        return 400
+    return 200
 
 
 class StreamableHttpHandler:
@@ -133,10 +123,21 @@ class StreamableHttpHandler:
         resource_metadata_url: str = "",
         required_scope: str = "",
         enable_sessions: bool | None = None,
+        protected_resource_metadata: ProtectedResourceMetadata | None = None,
     ) -> None:
         self.server = server
         self.origin_guard = origin_guard if origin_guard is not None else server.origin_guard
         self.bearer_validator = bearer_validator
+        self.protected_resource_metadata = protected_resource_metadata
+        self._prm_paths: frozenset[str] = frozenset()
+        if protected_resource_metadata is not None:
+            # Refuse a document no conforming client would accept, at startup
+            # rather than on the first client's discovery.
+            prm = protected_resource_metadata
+            validate_protected_resource_metadata(prm.to_json(), prm.resource)
+            urls = protected_resource_metadata_urls(prm.resource)
+            self._prm_paths = frozenset(urlsplit(u).path for u in urls)
+            resource_metadata_url = resource_metadata_url or urls[0]
         self.resource_metadata_url = resource_metadata_url
         self.required_scope = required_scope
         self.enable_sessions = (
@@ -145,6 +146,28 @@ class StreamableHttpHandler:
             else (server.revision != REVISION_2026_07_28)
         )
         self._sessions: set[str] = set()
+
+    def _serve_metadata(self, req: HttpRequest) -> HttpResponse | None:
+        """Answer a GET for the RFC 9728 document at its well-known paths.
+
+        The document is public by definition: it is what an unauthenticated
+        client reads to learn where to get a token, so it is served before the
+        bearer check. It is served before the Origin check too, because a
+        browser-based client fetches it cross-origin and it carries nothing a
+        DNS-rebinding page could not read from the public endpoint.
+        """
+        prm = self.protected_resource_metadata
+        if prm is None or req.method.upper() != "GET":
+            return None
+        try:
+            path = urlsplit(req.path).path
+        except ValueError:  # an unparsable request target is not this document
+            return None
+        if path not in self._prm_paths:
+            return None
+        return HttpResponse(
+            status=200, headers={"Content-Type": "application/json"}, body=prm.to_json()
+        )
 
     def _authenticate(self, req: HttpRequest) -> HttpResponse | None:
         if self.bearer_validator is None:
@@ -182,8 +205,11 @@ class StreamableHttpHandler:
             return err_resp, {}
         return None, ({"Mcp-Session-Id": sid} if sid else {})
 
-    def handle(self, req: HttpRequest) -> HttpResponse:
-        """Process an HttpRequest in-memory and return an HttpResponse."""
+    def _admit(self, req: HttpRequest) -> HttpResponse | None:
+        """Answer what is settled before the body is read: metadata, Origin, auth, verb."""
+        metadata = self._serve_metadata(req)
+        if metadata is not None:
+            return metadata
         if self.origin_guard is not None and not self.origin_guard.is_allowed(req.header("Origin")):
             return _json_response(403, _rpc_err_body(None, INVALID_REQUEST, "Forbidden Origin"))
         auth_err = self._authenticate(req)
@@ -195,27 +221,30 @@ class StreamableHttpHandler:
                 _rpc_err_body(None, INVALID_REQUEST, "Method Not Allowed"),
                 {"Allow": "POST"},
             )
+        return None
+
+    def handle(self, req: HttpRequest) -> HttpResponse:
+        """Process an HttpRequest in-memory and return an HttpResponse."""
+        refused = self._admit(req)
+        if refused is not None:
+            return refused
         try:
             decoded = json.loads(req.body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return _json_response(400, _rpc_err_body(None, PARSE_ERROR, "Parse error"))
+        era_err, legacy = _select_era(self.server, req, decoded)
+        if era_err is not None:
+            return era_err
         mismatch = _check_stateless_headers(req, decoded)
         if mismatch is not None:
             return mismatch
         sess_err, resp_headers = self._check_session(req, decoded)
         if sess_err is not None:
             return sess_err
-        rpc_resp = self.server.handle_request(decoded)
+        rpc_resp = self.server.handle_request(decoded, legacy=legacy)
         if rpc_resp is None:
             return HttpResponse(status=202, headers=resp_headers, body=b"")
-        err = rpc_resp.get("error")
-        status = (
-            404
-            if self.server.revision == REVISION_2026_07_28
-            and isinstance(err, Mapping)
-            and err.get("code") == METHOD_NOT_FOUND
-            else 200
-        )
+        status = _rpc_http_status(self.server, decoded, rpc_resp, legacy)
         return _json_response(status, rpc_resp, resp_headers)
 
     def to_wsgi(self) -> Callable[[dict[str, Any], Callable[..., Any]], Iterable[bytes]]:
@@ -314,7 +343,7 @@ class HttpClientTransport:
         self._opener = opener if opener is not None else _urllib_opener(timeout=timeout)
         self.session_id: str | None = None
 
-    def __call__(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+    def _headers_for(self, payload: dict[str, Any]) -> dict[str, str]:
         hdrs: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -325,9 +354,18 @@ class HttpClientTransport:
         if self.session_id:
             hdrs["Mcp-Session-Id"] = self.session_id
         method = payload.get("method")
+        if self.protocol_version and method != "initialize":
+            # Every POST after initialize names its version (2025-06-18 on).
+            hdrs["MCP-Protocol-Version"] = self.protocol_version
         if self.protocol_version == REVISION_2026_07_28 and isinstance(method, str):
-            hdrs["MCP-Protocol-Version"] = REVISION_2026_07_28
             hdrs["MCP-Method"] = method
+            target = _target_name(payload)
+            if target is not None:
+                hdrs["Mcp-Name"] = encode_header_value(target)
+        return hdrs
+
+    def __call__(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        hdrs = self._headers_for(payload)
         resp = self._opener(
             HttpRequest(
                 method="POST",

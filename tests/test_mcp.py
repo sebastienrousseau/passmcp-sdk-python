@@ -33,6 +33,11 @@ from passmcp_sdk import (
     parse_statement,
 )
 
+STATELESS_META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
 FIXTURE_PATH = Path(__file__).resolve().parent.parent / "testdata" / "statement.json"
 
 
@@ -42,7 +47,14 @@ def test_undeclared_capabilities_omitted_and_rejected() -> None:
     assert init is not None
     assert init["result"]["capabilities"] == {}
 
-    disc = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "server/discover"})
+    disc = srv.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "server/discover",
+            "params": {"_meta": STATELESS_META},
+        }
+    )
     assert disc is not None
     assert disc["result"]["capabilities"] == {}
     assert "tools" not in disc["result"]
@@ -76,6 +88,7 @@ def test_notifications_and_json_parse_errors() -> None:
     parsed = json.loads(bad_raw)
     assert parsed["error"]["code"] == PARSE_ERROR
 
+    assert srv.handle_json('{"jsonrpc":"2.0","id":"i1","method":"initialize"}') is not None
     ping_raw = srv.handle_json('{"jsonrpc":"2.0","id":"p1","method":"ping"}')
     assert ping_raw is not None
     assert json.loads(ping_raw) == {"jsonrpc": "2.0", "id": "p1", "result": {}}
@@ -92,7 +105,7 @@ def test_sep_2164_missing_resource_errors_across_revisions() -> None:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "resources/read",
-            "params": {"uri": "docs://readme"},
+            "params": {"uri": "docs://readme", "_meta": STATELESS_META},
         }
     )
     assert ok_resp is not None
@@ -103,7 +116,7 @@ def test_sep_2164_missing_resource_errors_across_revisions() -> None:
             "jsonrpc": "2.0",
             "id": 2,
             "method": "resources/read",
-            "params": {"uri": "docs://missing"},
+            "params": {"uri": "docs://missing", "_meta": STATELESS_META},
         }
     )
     assert missing_current is not None
@@ -159,6 +172,7 @@ def test_sep_2549_cache_hints_validation_and_list_emission() -> None:
         lambda args: f"Summarize {args['topic']}",
     )
 
+    srv.handle_request({"jsonrpc": "2.0", "id": 0, "method": "initialize"})
     for method in (
         "tools/list",
         "resources/list",
@@ -169,7 +183,14 @@ def test_sep_2549_cache_hints_validation_and_list_emission() -> None:
         assert resp is not None
         assert resp["result"]["_meta"] == {"ttlMs": 0, "cacheScope": "public"}
 
-    disc = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "server/discover"})
+    disc = srv.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "server/discover",
+            "params": {"_meta": STATELESS_META},
+        }
+    )
     assert disc is not None
     assert set(disc["result"]["capabilities"].keys()) == {"tools", "resources", "prompts"}
     assert len(disc["result"]["tools"]) == 1
@@ -209,6 +230,7 @@ def test_origin_guard_and_http_dispatch() -> None:
     )
     assert status_bad == 403
 
+    srv.handle_http('{"jsonrpc":"2.0","id":0,"method":"initialize"}')
     status_ok, body_ok = srv.handle_http(
         '{"jsonrpc":"2.0","id":1,"method":"ping"}',
         origin="https://app.example.com:8443",

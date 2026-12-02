@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Sebastien Rousseau <sebastian.rousseau@gmail.com>
 # SPDX-License-Identifier: Apache-2.0
 
+# A release is the source archive, its SLSA build provenance, and the
+# release page. The archive is `git archive | gzip -n` of the tagged
+# commit, so anyone can rebuild it byte for byte and compare the hash.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  # Dry run: builds the archive and prints the page, then stops short of
+  # attesting and publishing.
   workflow_dispatch:
 
 permissions: {}
@@ -19,6 +24,8 @@ jobs:
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +47,40 @@ jobs:
           fi
           scripts/verify-release-versions.sh "${tag}"
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "archive=dist/passmcp-sdk-python-${tag#v}.tar.gz" >> "${GITHUB_OUTPUT}"
+
+      - name: Build the source archive
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          ARCHIVE: ${{ steps.ver.outputs.archive }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          git archive --prefix="passmcp-sdk-python-${TAG#v}/" "${GITHUB_SHA}" | gzip -n > "${ARCHIVE}"
+
+      # SLSA build provenance for the archive. Verify with
+      # `gh attestation verify <archive> --owner sebastienrousseau`.
+      - name: Attest the source archive
+        id: attest
+        if: env.DRY_RUN != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.ver.outputs.archive }}
+
+      # The provenance bundle goes on the release itself, so whoever has the
+      # archive can verify it without knowing the attestation API exists.
+      - name: Keep the provenance bundle with the archive
+        if: env.DRY_RUN != 'true'
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          ARCHIVE: ${{ steps.ver.outputs.archive }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BUNDLE}" ] || [ ! -f "${BUNDLE}" ]; then
+            echo "::error::attestation step produced no bundle at '${BUNDLE}'"
+            exit 1
+          fi
+          cp "${BUNDLE}" "${ARCHIVE}.intoto.jsonl"
 
       - name: Compose the notes
         env:
@@ -47,8 +88,6 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
-          ver="${TAG#v}"
-          sum=$(git archive --prefix="passmcp-sdk-python-${ver}/" "${GITHUB_SHA}" | gzip -n | sha256sum | cut -d' ' -f1)
           target=()
           [ "${DRY_RUN}" = "true" ] && target=(-f target_commitish="${GITHUB_SHA}")
           gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
@@ -60,10 +99,10 @@ jobs:
             echo
             echo "## Checksums"
             echo
-            echo "SHA-256 of \`git archive --prefix=passmcp-sdk-python-${ver}/ ${TAG} | gzip -n\`:"
+            echo "SHA-256 of every asset attached to this release:"
             echo
             echo "\`\`\`text"
-            echo "${sum}  passmcp-sdk-python-${ver}.tar.gz"
+            (cd dist && sha256sum -- *)
             echo "\`\`\`"
             echo
             grep '^\*\*Full Changelog\*\*' "${RUNNER_TEMP}/generated.md" || true
@@ -75,4 +114,54 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
-        run: gh release create "${TAG}" --title "passmcp-sdk-python ${TAG#v}" --notes-file notes.md --verify-tag
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" --title "passmcp-sdk-python ${TAG#v}" \
+            --notes-file notes.md --verify-tag dist/*
+
+  # The sdist and wheel go to PyPI through trusted publishing: PyPI accepts
+  # an OIDC token minted for this workflow, this job and the `pypi`
+  # environment, so no API token exists to leak. Tag pushes only, after the
+  # release job has verified the tag; never on a pull request or a dry run.
+  pypi:
+    name: Publish to PyPI
+    needs: release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/passmcp-sdk/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          show-progress: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # setuptools is the build backend pyproject.toml already names. The
+      # PEP 517 hooks are called directly, so no build frontend is
+      # installed, and setuptools itself is pinned by hash.
+      - name: Build the sdist and wheel
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes --no-deps -r requirements-release.txt
+          python -c 'from setuptools import build_meta as b; b.build_sdist("pypi-dist"); b.build_wheel("pypi-dist")'
+          ls pypi-dist
+          test -f "pypi-dist/passmcp_sdk-${TAG#v}.tar.gz"
+          test -f "pypi-dist/passmcp_sdk-${TAG#v}-py3-none-any.whl"
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi-dist/

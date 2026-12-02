@@ -6,21 +6,24 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
-from urllib.parse import urlsplit
 
+from passmcp_sdk.origin import OriginGuard as OriginGuard
 from passmcp_sdk.schema import CacheHints, validate_object_schema
 from passmcp_sdk.types import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
     LEGACY_RESOURCE_NOT_FOUND,
+    META_CLIENT_CAPABILITIES,
+    META_PROTOCOL_VERSION,
     META_SERVER_INFO,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     REVISION_2026_07_28,
     SUPPORTED_REVISIONS,
+    UNSUPPORTED_PROTOCOL_VERSION,
     CallToolResult,
     JsonRpcError,
     Prompt,
@@ -31,53 +34,14 @@ from passmcp_sdk.types import (
     Tool,
 )
 
+_NO_CACHE = CacheHints(ttl_ms=0, cache_scope="private")
+
+# Methods 2026-07-28 removed that this server implements for handshake clients.
+_HANDSHAKE_METHODS = frozenset({"initialize", "ping"})
+
 ToolHandler = Callable[[dict[str, Any]], Any]
 ResourceHandler = Callable[[str], Any]
 PromptHandler = Callable[[dict[str, str]], Any]
-
-
-def _normalize_origin(origin: str) -> str:
-    trimmed = origin.strip()
-    if not trimmed or trimmed.lower() == "null":
-        raise ValueError("Origin must be an explicit http(s) origin, not empty or 'null'")
-    parts = urlsplit(trimmed)
-    if parts.scheme not in {"http", "https"} or not parts.netloc:
-        raise ValueError(f"Invalid HTTP Origin: {origin!r}")
-    if parts.path not in {"", "/"} or parts.query or parts.fragment:
-        raise ValueError(f"Origin must not carry path, query, or fragment: {origin!r}")
-    return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
-
-
-class OriginGuard:
-    """Strict HTTP Origin allowlist validator for Streamable HTTP MCP endpoints."""
-
-    def __init__(
-        self,
-        allowed_origins: Iterable[str] = (),
-        *,
-        allow_missing_origin: bool = True,
-    ) -> None:
-        self._allowed = frozenset(_normalize_origin(item) for item in allowed_origins)
-        self._allow_missing = allow_missing_origin
-
-    @property
-    def allowed_origins(self) -> frozenset[str]:
-        return self._allowed
-
-    def is_allowed(self, origin: str | None) -> bool:
-        """Return True iff the HTTP Origin header value is permitted."""
-        if origin is None:
-            return self._allow_missing
-        try:
-            normalized = _normalize_origin(origin)
-        except ValueError:
-            return False
-        return normalized in self._allowed
-
-    def check(self, origin: str | None) -> None:
-        """Raise PermissionError when the HTTP Origin header is disallowed."""
-        if not self.is_allowed(origin):
-            raise PermissionError(f"Forbidden HTTP Origin: {origin!r}")
 
 
 def _rpc_result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -89,6 +53,11 @@ def _rpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict[s
     if data is not None:
         err["data"] = data
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def _is_valid_envelope(req: Mapping[str, Any]) -> bool:
+    method = req.get("method")
+    return req.get("jsonrpc") == "2.0" and isinstance(method, str) and bool(method.strip())
 
 
 def _format_tool_output(tool: Tool, output: Any) -> dict[str, Any]:
@@ -171,6 +140,10 @@ class McpServer:
         self._resources: dict[str, tuple[Resource, ResourceHandler]] = {}
         self._templates: dict[str, ResourceTemplate] = {}
         self._prompts: dict[str, tuple[Prompt, PromptHandler]] = {}
+        # Set once a client opens with initialize when this server is the
+        # whole connection (stdio, in-process). HTTP passes the era per
+        # request instead, because one server answers many clients there.
+        self._legacy_opened = False
 
     def register_tool(self, tool: Tool, handler: ToolHandler) -> None:
         """Register a tool and enable the tools capability."""
@@ -200,9 +173,11 @@ class McpServer:
         return caps
 
     def _with_list_meta(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self.cache_hints is not None and self.revision == REVISION_2026_07_28:
-            return self.cache_hints.apply_to_list(payload)
-        return payload
+        if self.revision != REVISION_2026_07_28:
+            return payload
+        # SEP-2549 requires ttlMs and cacheScope; unconfigured means "do not cache".
+        hints = self.cache_hints if self.cache_hints is not None else _NO_CACHE
+        return hints.apply_to_list(payload)
 
     def _handle_initialize(self, params: Mapping[str, Any]) -> dict[str, Any]:
         requested = params.get("protocolVersion")
@@ -226,7 +201,7 @@ class McpServer:
         caps = self.capabilities()
         info = {"name": self.name, "version": self.version}
         res: dict[str, Any] = {
-            "resultType": "discover",
+            "resultType": "complete",
             "protocolVersion": self.revision,
             "supportedVersions": list(self.supported_versions),
             "serverInfo": info,
@@ -242,7 +217,7 @@ class McpServer:
             res["prompts"] = [prompt.to_wire() for prompt, _ in self._prompts.values()]
         if self.instructions:
             res["instructions"] = self.instructions
-        return res
+        return self._with_list_meta(res)
 
     def _handle_tools_list(self) -> dict[str, Any]:
         if not self._tools:
@@ -294,7 +269,9 @@ class McpServer:
             )
             raise JsonRpcError(code, f"Resource not found: {uri}", {"uri": uri})
         resource, handler = entry
-        return _format_resource_output(uri, resource.mime_type, handler(uri))
+        return self._with_list_meta(
+            _format_resource_output(uri, resource.mime_type, handler(uri))
+        )
 
     def _handle_prompts_list(self) -> dict[str, Any]:
         if not self._prompts:
@@ -330,7 +307,98 @@ class McpServer:
                 )
         return _format_prompt_output(prompt.description, handler(args))
 
-    def _dispatch(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    def _accepts_handshake_revisions(self) -> bool:
+        if self.revision != REVISION_2026_07_28:
+            return True
+        return any(v != REVISION_2026_07_28 for v in self.supported_versions)
+
+    def _is_stateless_request(
+        self, method: str, params: Mapping[str, Any], legacy: bool | None = None
+    ) -> bool:
+        if self.revision != REVISION_2026_07_28:
+            return False
+        meta = params.get("_meta")
+        if isinstance(meta, Mapping) and META_PROTOCOL_VERSION in meta:
+            return True
+        if method == "server/discover" or not self._accepts_handshake_revisions():
+            return True
+        # A request without _meta is legacy only for a client that opened
+        # with initialize; anything else is a modern request missing _meta.
+        opened = self._legacy_opened if legacy is None else legacy
+        return not (method == "initialize" or opened)
+
+    def _unsupported_version(self, meta: Mapping[str, Any]) -> JsonRpcError | None:
+        requested = meta.get(META_PROTOCOL_VERSION)
+        if not isinstance(requested, str) or requested in self.supported_versions:
+            return None
+        return JsonRpcError(
+            UNSUPPORTED_PROTOCOL_VERSION,
+            "Unsupported protocol version",
+            {"supported": list(self.supported_versions), "requested": requested},
+        )
+
+    def request_meta_error(
+        self, method: str, params: Mapping[str, Any], *, legacy: bool | None = None
+    ) -> JsonRpcError | None:
+        """Return the error for a 2026-07-28 request whose _meta is unusable.
+
+        A request is held to the stateless revision when its ``_meta`` names a
+        protocol version, when it is ``server/discover``, when the server
+        declares no handshake revision, or when the client did not open with
+        ``initialize`` (``legacy`` says so per request; ``None`` uses this
+        server's own record of an ``initialize``). Incomplete ``_meta`` is
+        -32602; a version the server does not implement is -32022.
+        """
+        if not self._is_stateless_request(method, params, legacy):
+            return None
+        raw_meta = params.get("_meta")
+        meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
+        unsupported = self._unsupported_version(meta)
+        if unsupported is not None:
+            return unsupported
+        missing = []
+        if not isinstance(meta.get(META_PROTOCOL_VERSION), str):
+            missing.append(META_PROTOCOL_VERSION)
+        if not isinstance(meta.get(META_CLIENT_CAPABILITIES), Mapping):
+            missing.append(META_CLIENT_CAPABILITIES)
+        if not missing:
+            return None
+        return JsonRpcError(
+            INVALID_PARAMS,
+            "Invalid params: _meta is missing " + ", ".join(missing),
+            {"missing": missing},
+        )
+
+    def _stamp_result(self, result: dict[str, Any]) -> None:
+        """Add the 2026-07-28 resultType and the serverInfo _meta to a result."""
+        result.setdefault("resultType", "complete")
+        raw_meta = result.get("_meta")
+        meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+        meta.setdefault(META_SERVER_INFO, {"name": self.name, "version": self.version})
+        result["_meta"] = meta
+
+    def _respond(
+        self, req_id: Any, method: str, params: Mapping[str, Any], legacy: bool | None
+    ) -> dict[str, Any]:
+        try:
+            target = self._route(method, params)
+            meta_err = self.request_meta_error(method, params, legacy=legacy)
+            if meta_err is not None:
+                raise meta_err
+            result = target()
+            if self._is_stateless_request(method, params, legacy):
+                self._stamp_result(result)
+            elif method == "initialize" and legacy is None:
+                self._legacy_opened = True
+            return _rpc_result(req_id, result)
+        except JsonRpcError as exc:
+            return _rpc_error(req_id, exc.code, exc.message, exc.data)
+        except Exception as exc:  # noqa: BLE001
+            return _rpc_error(req_id, INTERNAL_ERROR, f"Internal error: {exc}")
+
+    def _route(
+        self, method: str, params: Mapping[str, Any]
+    ) -> Callable[[], dict[str, Any]]:
         routes: dict[str, Callable[[], dict[str, Any]]] = {
             "initialize": lambda: self._handle_initialize(params),
             "ping": lambda: {},
@@ -343,19 +411,29 @@ class McpServer:
             "prompts/list": self._handle_prompts_list,
             "prompts/get": lambda: self._handle_prompts_get(params),
         }
+        if method in _HANDSHAKE_METHODS and not self._accepts_handshake_revisions():
+            # Removed in 2026-07-28; only a server still declaring an older
+            # revision in supportedVersions may answer them.
+            routes.pop(method)
         target = routes.get(method)
         if target is None:
             raise JsonRpcError(METHOD_NOT_FOUND, f"Method not found: {method}")
-        return target()
+        return target
 
-    def handle_request(self, req: Any) -> dict[str, Any] | None:
-        """Dispatch a decoded JSON-RPC 2.0 request dict; returns None for notifications."""
+    def handle_request(self, req: Any, *, legacy: bool | None = None) -> dict[str, Any] | None:
+        """Dispatch a decoded JSON-RPC 2.0 request dict; returns None for notifications.
+
+        ``legacy`` tells a 2026-07-28 server whether a request without
+        ``_meta`` comes from a client that opened with ``initialize``. Leave it
+        ``None`` when this server is the whole connection (stdio, in-process):
+        the server then remembers its own ``initialize``.
+        """
         if not isinstance(req, Mapping):
             return _rpc_error(None, INVALID_REQUEST, "Invalid Request")
         has_id = "id" in req
         req_id = req.get("id")
         method = req.get("method")
-        if req.get("jsonrpc") != "2.0" or not isinstance(method, str) or not method.strip():
+        if not _is_valid_envelope(req) or not isinstance(method, str):
             return _rpc_error(req_id, INVALID_REQUEST, "Invalid Request")
         raw_params = req.get("params")
         if raw_params is not None and not isinstance(raw_params, Mapping):
@@ -367,12 +445,7 @@ class McpServer:
             return None
         if method == "notifications/initialized":
             return _rpc_result(req_id, {})
-        try:
-            return _rpc_result(req_id, self._dispatch(method, params))
-        except JsonRpcError as exc:
-            return _rpc_error(req_id, exc.code, exc.message, exc.data)
-        except Exception as exc:  # noqa: BLE001
-            return _rpc_error(req_id, INTERNAL_ERROR, f"Internal error: {exc}")
+        return self._respond(req_id, method, params, legacy)
 
     def handle_json(self, raw: bytes | str) -> str | None:
         """Parse and dispatch a raw JSON-RPC 2.0 payload; returns None for notifications."""
