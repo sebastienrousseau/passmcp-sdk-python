@@ -8,8 +8,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from passmcp_sdk import (
     INVALID_PARAMS,
+    METHOD_NOT_FOUND,
     McpServer,
     Tool,
 )
@@ -91,3 +94,29 @@ def test_client_sends_protocol_meta_on_every_request() -> None:
     client.discover()
     client.list_tools()
     assert sent and all(env["params"]["_meta"] == FULL_META for env in sent)
+
+
+@pytest.mark.parametrize(
+    "method",
+    ["initialize", "ping", "logging/setLevel", "resources/subscribe", "resources/unsubscribe"],
+)
+def test_removed_methods_refused_without_handshake_revisions(method: str) -> None:
+    srv = _server(supported_versions=("2026-07-28",))
+    for meta in (FULL_META, None):
+        resp = srv.handle_request(_req(method, meta))
+        assert resp is not None and resp["error"]["code"] == METHOD_NOT_FOUND
+
+
+def test_removed_methods_answered_while_handshake_revisions_declared() -> None:
+    srv = _server()
+    assert "2025-11-25" in srv.supported_versions
+    resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert resp is not None and "result" in resp
+
+
+def test_http_removed_method_is_method_not_found_before_meta() -> None:
+    handler = StreamableHttpHandler(_server(supported_versions=("2026-07-28",)))
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}).encode()
+    resp = handler.handle(HttpRequest(method="POST", body=body))
+    assert resp.status == 404
+    assert resp.json()["error"]["code"] == METHOD_NOT_FOUND

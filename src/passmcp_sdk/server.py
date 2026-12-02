@@ -33,6 +33,9 @@ from passmcp_sdk.types import (
     Tool,
 )
 
+# Methods 2026-07-28 removed that this server implements for handshake clients.
+_HANDSHAKE_METHODS = frozenset({"initialize", "ping"})
+
 ToolHandler = Callable[[dict[str, Any]], Any]
 ResourceHandler = Callable[[str], Any]
 PromptHandler = Callable[[dict[str, str]], Any]
@@ -333,6 +336,8 @@ class McpServer:
         return _format_prompt_output(prompt.description, handler(args))
 
     def _accepts_handshake_revisions(self) -> bool:
+        if self.revision != REVISION_2026_07_28:
+            return True
         return any(v != REVISION_2026_07_28 for v in self.supported_versions)
 
     def request_meta_error(
@@ -370,16 +375,19 @@ class McpServer:
 
     def _respond(self, req_id: Any, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         try:
+            target = self._route(method, params)
             meta_err = self.request_meta_error(method, params)
             if meta_err is not None:
                 raise meta_err
-            return _rpc_result(req_id, self._dispatch(method, params))
+            return _rpc_result(req_id, target())
         except JsonRpcError as exc:
             return _rpc_error(req_id, exc.code, exc.message, exc.data)
         except Exception as exc:  # noqa: BLE001
             return _rpc_error(req_id, INTERNAL_ERROR, f"Internal error: {exc}")
 
-    def _dispatch(self, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    def _route(
+        self, method: str, params: Mapping[str, Any]
+    ) -> Callable[[], dict[str, Any]]:
         routes: dict[str, Callable[[], dict[str, Any]]] = {
             "initialize": lambda: self._handle_initialize(params),
             "ping": lambda: {},
@@ -392,10 +400,14 @@ class McpServer:
             "prompts/list": self._handle_prompts_list,
             "prompts/get": lambda: self._handle_prompts_get(params),
         }
+        if method in _HANDSHAKE_METHODS and not self._accepts_handshake_revisions():
+            # Removed in 2026-07-28; only a server still declaring an older
+            # revision in supportedVersions may answer them.
+            routes.pop(method)
         target = routes.get(method)
         if target is None:
             raise JsonRpcError(METHOD_NOT_FOUND, f"Method not found: {method}")
-        return target()
+        return target
 
     def handle_request(self, req: Any) -> dict[str, Any] | None:
         """Dispatch a decoded JSON-RPC 2.0 request dict; returns None for notifications."""

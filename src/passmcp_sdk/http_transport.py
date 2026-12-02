@@ -18,6 +18,7 @@ from passmcp_sdk.oauth import build_bearer_challenge
 from passmcp_sdk.server import McpServer, OriginGuard
 from passmcp_sdk.types import (
     HEADER_MISMATCH,
+    INVALID_PARAMS,
     INVALID_REQUEST,
     META_PROTOCOL_VERSION,
     METHOD_NOT_FOUND,
@@ -121,20 +122,26 @@ def _check_stateless_headers(req: HttpRequest, decoded: Any) -> HttpResponse | N
     return None
 
 
-def _meta_rejection(server: McpServer, decoded: Any) -> HttpResponse | None:
-    """Answer HTTP 400 with -32602 for a request whose required _meta is incomplete."""
-    if not isinstance(decoded, Mapping) or "id" not in decoded:
-        return None
+def _is_meta_error(server: McpServer, decoded: Mapping[str, Any]) -> bool:
+    """Report whether a -32602 answer was the 2026-07-28 missing-_meta refusal."""
     method = decoded.get("method")
     params = decoded.get("params")
     if not isinstance(method, str) or not isinstance(params, Mapping | None):
-        return None
-    err = server.request_meta_error(method, params or {})
-    if err is None:
-        return None
-    return _json_response(
-        400, {"jsonrpc": "2.0", "id": decoded.get("id"), "error": err.to_wire()}
-    )
+        return False
+    return server.request_meta_error(method, params or {}) is not None
+
+
+def _rpc_http_status(server: McpServer, decoded: Any, rpc_resp: Mapping[str, Any]) -> int:
+    err = rpc_resp.get("error")
+    if server.revision != REVISION_2026_07_28 or not isinstance(err, Mapping):
+        return 200
+    if err.get("code") == METHOD_NOT_FOUND:
+        return 404
+    # The route exists (else -32601) and _meta is checked before any handler
+    # runs, so a -32602 here with incomplete _meta is that refusal: HTTP 400.
+    if err.get("code") == INVALID_PARAMS and _is_meta_error(server, decoded):
+        return 400
+    return 200
 
 
 class StreamableHttpHandler:
@@ -221,20 +228,10 @@ class StreamableHttpHandler:
         sess_err, resp_headers = self._check_session(req, decoded)
         if sess_err is not None:
             return sess_err
-        meta_err = _meta_rejection(self.server, decoded)
-        if meta_err is not None:
-            return meta_err
         rpc_resp = self.server.handle_request(decoded)
         if rpc_resp is None:
             return HttpResponse(status=202, headers=resp_headers, body=b"")
-        err = rpc_resp.get("error")
-        status = (
-            404
-            if self.server.revision == REVISION_2026_07_28
-            and isinstance(err, Mapping)
-            and err.get("code") == METHOD_NOT_FOUND
-            else 200
-        )
+        status = _rpc_http_status(self.server, decoded, rpc_resp)
         return _json_response(status, rpc_resp, resp_headers)
 
     def to_wsgi(self) -> Callable[[dict[str, Any], Callable[..., Any]], Iterable[bytes]]:
