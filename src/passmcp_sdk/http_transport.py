@@ -23,7 +23,6 @@ from passmcp_sdk.http_wire import (
     _target_name,
     encode_header_value,
 )
-from passmcp_sdk.http_wire import decode_header_value as decode_header_value
 from passmcp_sdk.oauth import (
     ProtectedResourceMetadata,
     build_bearer_challenge,

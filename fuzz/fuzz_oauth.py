@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from contextlib import suppress
 
 from passmcp_sdk.oauth import (
     OAuthError,
@@ -24,7 +25,7 @@ _TARGETS: tuple[Callable[[bytes], object], ...] = (
     lambda raw: parse_bearer_challenge(raw.decode("utf-8", "replace")),
     lambda raw: validate_protected_resource_metadata(raw, "https://mcp.example.com/mcp"),
     lambda raw: validate_authorization_server_metadata(raw, "https://auth.example.com"),
-    lambda raw: validate_authorization_server_metadata(raw),
+    validate_authorization_server_metadata,
     lambda raw: protected_resource_metadata_urls(raw.decode("utf-8", "replace")),
     lambda raw: authorization_server_metadata_url(raw.decode("utf-8", "replace")),
 )
@@ -34,10 +35,10 @@ def TestOneInput(data: bytes) -> None:
     if not data:
         return
     target = _TARGETS[data[0] % len(_TARGETS)]
-    try:
+    # Rejecting bad input with OAuthError is the contract; any other
+    # exception escapes and is a finding.
+    with suppress(OAuthError):
         target(data[1:])
-    except OAuthError:
-        pass
 
 
 def main() -> None:

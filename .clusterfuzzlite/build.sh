@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Sebastien Rousseau <sebastian.rousseau@gmail.com>
 # SPDX-License-Identifier: Apache-2.0
 
-# Install the SDK (it has no runtime dependencies), then bundle each Atheris
-# target with its seed corpus.
-python3 -m pip install --no-deps .
+# Bundle each Atheris target with its seed corpus. The SDK has no runtime
+# dependencies, so PyInstaller reads it straight from src/ and nothing is
+# installed with pip.
 for fuzzer in fuzz/fuzz_*.py; do
   name=$(basename "${fuzzer}" .py)
-  compile_python_fuzzer "${fuzzer}"
+  compile_python_fuzzer "${fuzzer}" --paths src
   (cd "fuzz/corpus/${name}" && zip -q -r "${OUT}/${name}_seed_corpus.zip" .)
 done

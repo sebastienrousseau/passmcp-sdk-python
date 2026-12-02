@@ -11,7 +11,8 @@ from collections.abc import Callable
 import pytest
 
 from passmcp_sdk import HEADER_MISMATCH, McpServer, Tool
-from passmcp_sdk.http_transport import HttpRequest, StreamableHttpHandler, decode_header_value
+from passmcp_sdk.http_transport import HttpRequest, StreamableHttpHandler
+from passmcp_sdk.http_wire import decode_header_value
 from passmcp_sdk.oauth import (
     OAuthError,
     ProtectedResourceMetadata,
