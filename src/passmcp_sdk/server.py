@@ -33,6 +33,8 @@ from passmcp_sdk.types import (
     Tool,
 )
 
+_NO_CACHE = CacheHints(ttl_ms=0, cache_scope="private")
+
 # Methods 2026-07-28 removed that this server implements for handshake clients.
 _HANDSHAKE_METHODS = frozenset({"initialize", "ping"})
 
@@ -205,9 +207,11 @@ class McpServer:
         return caps
 
     def _with_list_meta(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self.cache_hints is not None and self.revision == REVISION_2026_07_28:
-            return self.cache_hints.apply_to_list(payload)
-        return payload
+        if self.revision != REVISION_2026_07_28:
+            return payload
+        # SEP-2549 requires ttlMs and cacheScope; unconfigured means "do not cache".
+        hints = self.cache_hints if self.cache_hints is not None else _NO_CACHE
+        return hints.apply_to_list(payload)
 
     def _handle_initialize(self, params: Mapping[str, Any]) -> dict[str, Any]:
         requested = params.get("protocolVersion")
@@ -247,7 +251,7 @@ class McpServer:
             res["prompts"] = [prompt.to_wire() for prompt, _ in self._prompts.values()]
         if self.instructions:
             res["instructions"] = self.instructions
-        return res
+        return self._with_list_meta(res)
 
     def _handle_tools_list(self) -> dict[str, Any]:
         if not self._tools:
@@ -299,7 +303,9 @@ class McpServer:
             )
             raise JsonRpcError(code, f"Resource not found: {uri}", {"uri": uri})
         resource, handler = entry
-        return _format_resource_output(uri, resource.mime_type, handler(uri))
+        return self._with_list_meta(
+            _format_resource_output(uri, resource.mime_type, handler(uri))
+        )
 
     def _handle_prompts_list(self) -> dict[str, Any]:
         if not self._prompts:

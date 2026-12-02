@@ -156,3 +156,23 @@ def test_stateless_results_carry_server_info_meta() -> None:
         assert resp["result"]["_meta"]["io.modelcontextprotocol/serverInfo"] == info
     listed = srv.handle_request(_req("tools/list", FULL_META))
     assert listed is not None and listed["result"]["_meta"]["ttlMs"] == 1000
+
+
+def test_list_results_default_to_uncacheable_hints() -> None:
+    resp = _server().handle_request(_req("tools/list", FULL_META))
+    assert resp is not None
+    assert resp["result"]["ttlMs"] == 0 and resp["result"]["cacheScope"] == "private"
+
+
+def test_discover_and_resources_read_carry_cache_hints() -> None:
+    from passmcp_sdk import CacheHints, Resource
+
+    srv = _server(cache_hints=CacheHints(ttl_ms=5000, cache_scope="public"))
+    srv.register_resource(Resource(uri="demo://a", name="a"), lambda _u: "A")
+    for method, params in (("server/discover", {}), ("resources/read", {"uri": "demo://a"})):
+        resp = srv.handle_request(_req(method, FULL_META, **params))
+        assert resp is not None
+        result = resp["result"]
+        assert (result["ttlMs"], result["cacheScope"]) == (5000, "public"), method
+        assert result["_meta"]["ttlMs"] == 5000
+        assert "io.modelcontextprotocol/serverInfo" in result["_meta"]

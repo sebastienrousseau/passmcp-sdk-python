@@ -50,7 +50,8 @@ class CacheHints:
     def apply_to_list(self, payload: dict[str, Any]) -> dict[str, Any]:
         payload["ttlMs"] = self.ttl_ms
         payload["cacheScope"] = self.cache_scope
-        payload["_meta"] = self.to_meta()
+        existing = payload.get("_meta")
+        payload["_meta"] = {**(existing if isinstance(existing, Mapping) else {}), **self.to_meta()}
         return payload
 
 
