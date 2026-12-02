@@ -225,3 +225,24 @@ def test_http_client_mirrors_mcp_name() -> None:
     assert seen[0].header("Mcp-Name") == "health"
     assert seen[1].header("Mcp-Name") == "=?base64?ZMOpbW86Ly9h?="
     assert seen[2].header("Mcp-Name") is None
+
+
+@pytest.mark.parametrize(
+    ("issuer", "expected"),
+    [
+        ("https://auth.example.com/", "https://auth.example.com"),
+        ("https://auth.example.com", "https://auth.example.com/"),
+        ("https://Auth.example.com", "https://auth.example.com"),
+    ],
+)
+def test_issuer_compared_exactly(issuer: str, expected: str) -> None:
+    from passmcp_sdk.oauth import OAuthError, validate_authorization_server_metadata
+
+    doc = {
+        "issuer": issuer,
+        "authorization_endpoint": "https://auth.example.com/authorize",
+        "token_endpoint": "https://auth.example.com/token",
+        "code_challenge_methods_supported": ["S256"],
+    }
+    with pytest.raises(OAuthError, match="Issuer mismatch"):
+        validate_authorization_server_metadata(doc, expected_issuer=expected)

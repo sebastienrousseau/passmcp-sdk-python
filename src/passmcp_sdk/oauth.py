@@ -245,7 +245,9 @@ def validate_authorization_server_metadata(
     if not isinstance(issuer, str) or not issuer.strip():
         raise OAuthError("Authorization Server Metadata is missing 'issuer'")
     _parse_https_url(issuer, "issuer")
-    if expected_issuer is not None and issuer.rstrip("/") != expected_issuer.rstrip("/"):
+    # RFC 8414 section 3.3 and RFC 9207: the issuer must be identical, compared
+    # as plain strings with no trailing-slash trimming or case folding.
+    if expected_issuer is not None and issuer != expected_issuer:
         raise OAuthError(f"Issuer mismatch: got {issuer!r}, expected {expected_issuer!r}")
     auth_ep = doc.get("authorization_endpoint")
     token_ep = doc.get("token_endpoint")
