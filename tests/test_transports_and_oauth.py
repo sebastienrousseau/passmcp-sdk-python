@@ -118,9 +118,19 @@ def test_stdio_framing_notifications_and_malformed_lines() -> None:
             "{truncated-json",
             '{"jsonrpc":"2.0","id":1,"method":"ping"}',
             '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":99}}',
-            '{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":'
-            '{"io.modelcontextprotocol/protocolVersion":"2026-07-28",'
-            '"io.modelcontextprotocol/clientCapabilities":{}}}}',
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "server/discover",
+                    "params": {
+                        "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                        }
+                    },
+                }
+            ),
         ]
     )
     out_buf = io.StringIO()
