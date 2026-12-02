@@ -264,7 +264,7 @@ def test_streamable_http_stateless_headers_and_client() -> None:
     http_client = McpClient.from_http(
         "https://mcp.example.com/mcp", bearer_token="valid-secret", opener=handler.handle
     )
-    assert http_client.ping() == {"resultType": "complete"}
+    assert http_client.ping()["resultType"] == "complete"
     call_res = http_client.call_tool("echo_target", {"endpoint": "https://a.example/mcp"})
     assert call_res["structuredContent"] == {"endpoint": "https://a.example/mcp"}
 

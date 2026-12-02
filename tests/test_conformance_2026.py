@@ -143,3 +143,16 @@ def test_handler_result_type_is_kept() -> None:
     )
     resp = srv.handle_request(_req("tools/call", FULL_META, name="ask", arguments={}))
     assert resp is not None and resp["result"]["resultType"] == "input_required"
+
+
+def test_stateless_results_carry_server_info_meta() -> None:
+    from passmcp_sdk import CacheHints
+
+    srv = _server(cache_hints=CacheHints(ttl_ms=1000, cache_scope="public"))
+    info = {"name": "conf", "version": "0.0.11"}
+    for method, params in (("tools/list", {}), ("tools/call", {"name": "health"})):
+        resp = srv.handle_request(_req(method, FULL_META, **params))
+        assert resp is not None
+        assert resp["result"]["_meta"]["io.modelcontextprotocol/serverInfo"] == info
+    listed = srv.handle_request(_req("tools/list", FULL_META))
+    assert listed is not None and listed["result"]["_meta"]["ttlMs"] == 1000

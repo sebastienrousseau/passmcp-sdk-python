@@ -376,6 +376,14 @@ class McpServer:
             {"missing": missing},
         )
 
+    def _stamp_result(self, result: dict[str, Any]) -> None:
+        """Add the 2026-07-28 resultType and the serverInfo _meta to a result."""
+        result.setdefault("resultType", "complete")
+        raw_meta = result.get("_meta")
+        meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+        meta.setdefault(META_SERVER_INFO, {"name": self.name, "version": self.version})
+        result["_meta"] = meta
+
     def _respond(self, req_id: Any, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
         try:
             target = self._route(method, params)
@@ -384,7 +392,7 @@ class McpServer:
                 raise meta_err
             result = target()
             if self._is_stateless_request(method, params):
-                result.setdefault("resultType", "complete")
+                self._stamp_result(result)
             return _rpc_result(req_id, result)
         except JsonRpcError as exc:
             return _rpc_error(req_id, exc.code, exc.message, exc.data)
