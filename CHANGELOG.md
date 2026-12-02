@@ -42,6 +42,13 @@ release stream with its first signed tag.
   the issuer as an exact string, no longer trimming trailing slashes (RFC 8414
   section 3.3, RFC 9207).
 
+### Security
+
+- **Release provenance**: each GitHub release now attaches the source archive
+  (`passmcp-sdk-python-X.Y.Z.tar.gz`) and its SLSA build provenance
+  (`.tar.gz.intoto.jsonl`); verify with
+  `gh attestation verify <archive> --owner sebastienrousseau`.
+
 ## [0.0.10] - 2026-11-13
 
 ### Added
