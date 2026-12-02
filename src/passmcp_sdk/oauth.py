@@ -43,6 +43,18 @@ class ProtectedResourceMetadata:
     scopes_supported: tuple[str, ...] = ()
     bearer_methods_supported: tuple[str, ...] = ()
 
+    def to_json(self) -> bytes:
+        """Serialize as the RFC 9728 document, omitting empty optional members."""
+        doc: dict[str, Any] = {
+            "resource": self.resource,
+            "authorization_servers": list(self.authorization_servers),
+        }
+        if self.scopes_supported:
+            doc["scopes_supported"] = list(self.scopes_supported)
+        if self.bearer_methods_supported:
+            doc["bearer_methods_supported"] = list(self.bearer_methods_supported)
+        return json.dumps(doc, separators=(",", ":")).encode("utf-8")
+
 
 @dataclass(frozen=True)
 class AuthorizationServerMetadata:

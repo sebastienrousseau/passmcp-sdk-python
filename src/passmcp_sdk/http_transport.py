@@ -15,8 +15,14 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from typing import Any
+from urllib.parse import urlsplit
 
-from passmcp_sdk.oauth import build_bearer_challenge
+from passmcp_sdk.oauth import (
+    ProtectedResourceMetadata,
+    build_bearer_challenge,
+    protected_resource_metadata_urls,
+    validate_protected_resource_metadata,
+)
 from passmcp_sdk.server import McpServer, OriginGuard
 from passmcp_sdk.types import (
     HEADER_MISMATCH,
@@ -225,10 +231,21 @@ class StreamableHttpHandler:
         resource_metadata_url: str = "",
         required_scope: str = "",
         enable_sessions: bool | None = None,
+        protected_resource_metadata: ProtectedResourceMetadata | None = None,
     ) -> None:
         self.server = server
         self.origin_guard = origin_guard if origin_guard is not None else server.origin_guard
         self.bearer_validator = bearer_validator
+        self.protected_resource_metadata = protected_resource_metadata
+        self._prm_paths: frozenset[str] = frozenset()
+        if protected_resource_metadata is not None:
+            # Refuse a document no conforming client would accept, at startup
+            # rather than on the first client's discovery.
+            prm = protected_resource_metadata
+            validate_protected_resource_metadata(prm.to_json(), prm.resource)
+            urls = protected_resource_metadata_urls(prm.resource)
+            self._prm_paths = frozenset(urlsplit(u).path for u in urls)
+            resource_metadata_url = resource_metadata_url or urls[0]
         self.resource_metadata_url = resource_metadata_url
         self.required_scope = required_scope
         self.enable_sessions = (
@@ -237,6 +254,24 @@ class StreamableHttpHandler:
             else (server.revision != REVISION_2026_07_28)
         )
         self._sessions: set[str] = set()
+
+    def _serve_metadata(self, req: HttpRequest) -> HttpResponse | None:
+        """Answer a GET for the RFC 9728 document at its well-known paths.
+
+        The document is public by definition: it is what an unauthenticated
+        client reads to learn where to get a token, so it is served before the
+        bearer check. It is served before the Origin check too, because a
+        browser-based client fetches it cross-origin and it carries nothing a
+        DNS-rebinding page could not read from the public endpoint.
+        """
+        prm = self.protected_resource_metadata
+        if prm is None or req.method.upper() != "GET":
+            return None
+        if urlsplit(req.path).path not in self._prm_paths:
+            return None
+        return HttpResponse(
+            status=200, headers={"Content-Type": "application/json"}, body=prm.to_json()
+        )
 
     def _authenticate(self, req: HttpRequest) -> HttpResponse | None:
         if self.bearer_validator is None:
@@ -276,6 +311,9 @@ class StreamableHttpHandler:
 
     def handle(self, req: HttpRequest) -> HttpResponse:
         """Process an HttpRequest in-memory and return an HttpResponse."""
+        metadata = self._serve_metadata(req)
+        if metadata is not None:
+            return metadata
         if self.origin_guard is not None and not self.origin_guard.is_allowed(req.header("Origin")):
             return _json_response(403, _rpc_err_body(None, INVALID_REQUEST, "Forbidden Origin"))
         auth_err = self._authenticate(req)

@@ -14,6 +14,18 @@ release stream with its first signed tag.
 
 ## [Unreleased]
 
+### Added
+
+- **RFC 9728 metadata served by `StreamableHttpHandler`**: pass
+  `protected_resource_metadata=ProtectedResourceMetadata(...)` and the handler
+  answers `GET` at the document's well-known paths without credentials or an
+  Origin check, and its `401` challenge points at it unless
+  `resource_metadata_url` names another location. The document is validated
+  when the handler is built. Before, a protected server's own challenge named
+  a URL the handler refused with `401`, so clients could not discover its
+  authorization server.
+  `ProtectedResourceMetadata.to_json()` serializes the document.
+
 ### Fixed
 
 - **Request `_meta` is required on `2026-07-28`**: a request that names
