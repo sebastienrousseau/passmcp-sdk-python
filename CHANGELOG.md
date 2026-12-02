@@ -25,6 +25,11 @@ release stream with its first signed tag.
   a URL the handler refused with `401`, so clients could not discover its
   authorization server.
   `ProtectedResourceMetadata.to_json()` serializes the document.
+- **Fuzzing with ClusterFuzzLite**: Atheris targets for JSON-RPC dispatch,
+  the Streamable HTTP handler and the OAuth parsers (`fuzz/`), built with
+  OSS-Fuzz's Python builder and run for five minutes on every pull request.
+  `make test` replays their seed corpora without Atheris. CI-only: the package
+  still has no dependencies ([ADR 0002](docs/adr/0002-ci-fuzzing-and-provenance-dependencies.md)).
 
 ### Fixed
 

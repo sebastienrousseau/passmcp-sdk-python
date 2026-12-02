@@ -16,7 +16,7 @@ test:
 	PYTHONPATH=src $(PYTEST) -q -p no:cacheprovider
 
 lint:
-	$(RUFF) check src tests examples
+	$(RUFF) check src tests examples fuzz
 
 reuse:
 	$(REUSE) lint
