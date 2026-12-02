@@ -176,3 +176,52 @@ def test_discover_and_resources_read_carry_cache_hints() -> None:
         assert (result["ttlMs"], result["cacheScope"]) == (5000, "public"), method
         assert result["_meta"]["ttlMs"] == 5000
         assert "io.modelcontextprotocol/serverInfo" in result["_meta"]
+
+
+def _http_call(handler: StreamableHttpHandler, name_header: str) -> Any:
+    body = json.dumps(_req("tools/call", FULL_META, name="health", arguments={})).encode()
+    return handler.handle(
+        HttpRequest(
+            method="POST",
+            headers={
+                "MCP-Protocol-Version": "2026-07-28",
+                "MCP-Method": "tools/call",
+                "Mcp-Name": name_header,
+            },
+            body=body,
+        )
+    )
+
+
+def test_http_mcp_name_mismatch_is_rejected() -> None:
+    from passmcp_sdk import HEADER_MISMATCH
+
+    handler = StreamableHttpHandler(_server())
+    for bad in ("other_tool", "=?base64?!!!?=", "=?base64?b3RoZXI=?="):
+        resp = _http_call(handler, bad)
+        assert resp.status == 400, bad
+        assert resp.json()["error"]["code"] == HEADER_MISMATCH
+
+
+def test_http_mcp_name_match_plain_and_base64() -> None:
+    handler = StreamableHttpHandler(_server())
+    assert _http_call(handler, "health").status == 200
+    assert _http_call(handler, "=?base64?aGVhbHRo?=").status == 200
+
+
+def test_http_client_mirrors_mcp_name() -> None:
+    from passmcp_sdk.http_transport import HttpClientTransport, HttpResponse
+
+    seen: list[HttpRequest] = []
+
+    def opener(req: HttpRequest) -> HttpResponse:
+        seen.append(req)
+        return HttpResponse(status=200, body=b'{"jsonrpc":"2.0","id":1,"result":{}}')
+
+    tr = HttpClientTransport("https://mcp.example.com/mcp", opener=opener)
+    tr({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "health"}})
+    tr({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "démo://a"}})
+    tr({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}})
+    assert seen[0].header("Mcp-Name") == "health"
+    assert seen[1].header("Mcp-Name") == "=?base64?ZMOpbW86Ly9h?="
+    assert seen[2].header("Mcp-Name") is None

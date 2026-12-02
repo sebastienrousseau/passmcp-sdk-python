@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import secrets
 import urllib.error
@@ -96,10 +98,63 @@ def _extract_bearer_token(auth_header: str | None) -> str | None:
     return parts[1].strip()
 
 
+# Methods whose target name or URI the 2026-07-28 binding mirrors into Mcp-Name.
+_NAME_FIELDS = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+_B64_PREFIX = "=?base64?"
+_B64_SUFFIX = "?="
+
+
+def _header_safe(value: str) -> bool:
+    if value.startswith(_B64_PREFIX) and value.endswith(_B64_SUFFIX):
+        return False
+    if value != value.strip(" \t"):
+        return False
+    return all(ch == "\t" or 0x20 <= ord(ch) <= 0x7E for ch in value)
+
+
+def encode_header_value(value: str) -> str:
+    """Render a value for an MCP header, Base64-sentinel-encoding unsafe ones."""
+    if _header_safe(value):
+        return value
+    return _B64_PREFIX + base64.b64encode(value.encode("utf-8")).decode("ascii") + _B64_SUFFIX
+
+
+def decode_header_value(value: str) -> str | None:
+    """Reverse encode_header_value; None when a sentinel value does not decode."""
+    if not (value.startswith(_B64_PREFIX) and value.endswith(_B64_SUFFIX)):
+        return value
+    inner = value[len(_B64_PREFIX) : -len(_B64_SUFFIX)]
+    try:
+        return base64.b64decode(inner, validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+
+
+def _target_name(decoded: Mapping[str, Any]) -> str | None:
+    field_name = _NAME_FIELDS.get(str(decoded.get("method")))
+    params = decoded.get("params")
+    if field_name is None or not isinstance(params, Mapping):
+        return None
+    value = params.get(field_name)
+    return value if isinstance(value, str) else None
+
+
+def _check_name_header(req: HttpRequest, decoded: Any) -> HttpResponse | None:
+    name_hdr = req.header("Mcp-Name")
+    if name_hdr is None or not isinstance(decoded, Mapping):
+        return None
+    if decode_header_value(name_hdr) == _target_name(decoded):
+        return None
+    return _json_response(
+        400,
+        _rpc_err_body(decoded.get("id"), HEADER_MISMATCH, "Mcp-Name header disagrees with body"),
+    )
+
+
 def _check_stateless_headers(req: HttpRequest, decoded: Any) -> HttpResponse | None:
     proto_hdr = req.header("MCP-Protocol-Version")
     method_hdr = req.header("MCP-Method")
-    if proto_hdr != REVISION_2026_07_28 and method_hdr is None:
+    if proto_hdr != REVISION_2026_07_28 and method_hdr is None and req.header("Mcp-Name") is None:
         return None
     req_id = decoded.get("id") if isinstance(decoded, Mapping) else None
     body_method = decoded.get("method") if isinstance(decoded, Mapping) else None
@@ -119,7 +174,7 @@ def _check_stateless_headers(req: HttpRequest, decoded: Any) -> HttpResponse | N
                     req_id, HEADER_MISMATCH, "MCP-Protocol-Version disagrees with _meta"
                 ),
             )
-    return None
+    return _check_name_header(req, decoded)
 
 
 def _is_meta_error(server: McpServer, decoded: Mapping[str, Any]) -> bool:
@@ -344,6 +399,9 @@ class HttpClientTransport:
         if self.protocol_version == REVISION_2026_07_28 and isinstance(method, str):
             hdrs["MCP-Protocol-Version"] = REVISION_2026_07_28
             hdrs["MCP-Method"] = method
+            target = _target_name(payload)
+            if target is not None:
+                hdrs["Mcp-Name"] = encode_header_value(target)
         resp = self._opener(
             HttpRequest(
                 method="POST",
