@@ -135,6 +135,9 @@ class StdioTransport:
         try:
             self._writer.close()
         except OSError:
+            # Flushing a buffered frame to a server that already exited
+            # raises BrokenPipeError. close() is teardown: it must still reap
+            # the child and close the reader, so the error is dropped here.
             pass
         if self._process is not None:
             try:
@@ -149,6 +152,9 @@ class StdioTransport:
         try:
             self._reader.close()
         except OSError:
+            # The stream is unusable either way and the transport is already
+            # marked closed; raising here would mask an exception unwinding
+            # through __exit__.
             pass
 
     def __enter__(self) -> StdioTransport:
