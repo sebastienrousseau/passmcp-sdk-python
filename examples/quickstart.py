@@ -23,7 +23,7 @@ def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     srv = McpServer(
         name="billing",
-        version="0.0.10",
+        version="0.0.11",
         cache_hints=CacheHints(ttl_ms=60_000, cache_scope="private"),
         origin_guard=OriginGuard(["https://console.example.com"]),
     )

@@ -220,7 +220,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-11-25",
                 "capabilities": {},
-                "clientInfo": {"name": "passmcp-sdk-python", "version": "0.0.10"},
+                "clientInfo": {"name": "passmcp-sdk-python", "version": "0.0.11"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
