@@ -55,8 +55,10 @@ def test_stateless_request_with_full_meta_is_answered() -> None:
     assert resp is not None and "result" in resp
 
 
-def test_legacy_request_without_meta_still_answered() -> None:
-    resp = _server().handle_request({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+def test_legacy_request_without_meta_answered_after_initialize() -> None:
+    srv = _server()
+    srv.handle_request({"jsonrpc": "2.0", "id": 0, "method": "initialize"})
+    resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "ping"})
     assert resp == {"jsonrpc": "2.0", "id": 1, "result": {}}
 
 

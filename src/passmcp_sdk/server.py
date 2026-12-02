@@ -23,6 +23,7 @@ from passmcp_sdk.types import (
     PARSE_ERROR,
     REVISION_2026_07_28,
     SUPPORTED_REVISIONS,
+    UNSUPPORTED_PROTOCOL_VERSION,
     CallToolResult,
     JsonRpcError,
     Prompt,
@@ -139,6 +140,10 @@ class McpServer:
         self._resources: dict[str, tuple[Resource, ResourceHandler]] = {}
         self._templates: dict[str, ResourceTemplate] = {}
         self._prompts: dict[str, tuple[Prompt, PromptHandler]] = {}
+        # Set once a client opens with initialize when this server is the
+        # whole connection (stdio, in-process). HTTP passes the era per
+        # request instead, because one server answers many clients there.
+        self._legacy_opened = False
 
     def register_tool(self, tool: Tool, handler: ToolHandler) -> None:
         """Register a tool and enable the tools capability."""
@@ -307,29 +312,50 @@ class McpServer:
             return True
         return any(v != REVISION_2026_07_28 for v in self.supported_versions)
 
-    def _is_stateless_request(self, method: str, params: Mapping[str, Any]) -> bool:
+    def _is_stateless_request(
+        self, method: str, params: Mapping[str, Any], legacy: bool | None = None
+    ) -> bool:
         if self.revision != REVISION_2026_07_28:
             return False
         meta = params.get("_meta")
-        return (
-            (isinstance(meta, Mapping) and META_PROTOCOL_VERSION in meta)
-            or method == "server/discover"
-            or not self._accepts_handshake_revisions()
+        if isinstance(meta, Mapping) and META_PROTOCOL_VERSION in meta:
+            return True
+        if method == "server/discover" or not self._accepts_handshake_revisions():
+            return True
+        # A request without _meta is legacy only for a client that opened
+        # with initialize; anything else is a modern request missing _meta.
+        opened = self._legacy_opened if legacy is None else legacy
+        return not (method == "initialize" or opened)
+
+    def _unsupported_version(self, meta: Mapping[str, Any]) -> JsonRpcError | None:
+        requested = meta.get(META_PROTOCOL_VERSION)
+        if not isinstance(requested, str) or requested in self.supported_versions:
+            return None
+        return JsonRpcError(
+            UNSUPPORTED_PROTOCOL_VERSION,
+            "Unsupported protocol version",
+            {"supported": list(self.supported_versions), "requested": requested},
         )
 
     def request_meta_error(
-        self, method: str, params: Mapping[str, Any]
+        self, method: str, params: Mapping[str, Any], *, legacy: bool | None = None
     ) -> JsonRpcError | None:
-        """Return the -32602 error for a 2026-07-28 request whose _meta is incomplete.
+        """Return the error for a 2026-07-28 request whose _meta is unusable.
 
         A request is held to the stateless revision when its ``_meta`` names a
-        protocol version, when it is ``server/discover``, or when the server
-        declares no handshake revision a client without ``_meta`` could speak.
+        protocol version, when it is ``server/discover``, when the server
+        declares no handshake revision, or when the client did not open with
+        ``initialize`` (``legacy`` says so per request; ``None`` uses this
+        server's own record of an ``initialize``). Incomplete ``_meta`` is
+        -32602; a version the server does not implement is -32022.
         """
-        if not self._is_stateless_request(method, params):
+        if not self._is_stateless_request(method, params, legacy):
             return None
         raw_meta = params.get("_meta")
         meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
+        unsupported = self._unsupported_version(meta)
+        if unsupported is not None:
+            return unsupported
         missing = []
         if not isinstance(meta.get(META_PROTOCOL_VERSION), str):
             missing.append(META_PROTOCOL_VERSION)
@@ -351,15 +377,19 @@ class McpServer:
         meta.setdefault(META_SERVER_INFO, {"name": self.name, "version": self.version})
         result["_meta"] = meta
 
-    def _respond(self, req_id: Any, method: str, params: Mapping[str, Any]) -> dict[str, Any]:
+    def _respond(
+        self, req_id: Any, method: str, params: Mapping[str, Any], legacy: bool | None
+    ) -> dict[str, Any]:
         try:
             target = self._route(method, params)
-            meta_err = self.request_meta_error(method, params)
+            meta_err = self.request_meta_error(method, params, legacy=legacy)
             if meta_err is not None:
                 raise meta_err
             result = target()
-            if self._is_stateless_request(method, params):
+            if self._is_stateless_request(method, params, legacy):
                 self._stamp_result(result)
+            elif method == "initialize" and legacy is None:
+                self._legacy_opened = True
             return _rpc_result(req_id, result)
         except JsonRpcError as exc:
             return _rpc_error(req_id, exc.code, exc.message, exc.data)
@@ -390,8 +420,14 @@ class McpServer:
             raise JsonRpcError(METHOD_NOT_FOUND, f"Method not found: {method}")
         return target
 
-    def handle_request(self, req: Any) -> dict[str, Any] | None:
-        """Dispatch a decoded JSON-RPC 2.0 request dict; returns None for notifications."""
+    def handle_request(self, req: Any, *, legacy: bool | None = None) -> dict[str, Any] | None:
+        """Dispatch a decoded JSON-RPC 2.0 request dict; returns None for notifications.
+
+        ``legacy`` tells a 2026-07-28 server whether a request without
+        ``_meta`` comes from a client that opened with ``initialize``. Leave it
+        ``None`` when this server is the whole connection (stdio, in-process):
+        the server then remembers its own ``initialize``.
+        """
         if not isinstance(req, Mapping):
             return _rpc_error(None, INVALID_REQUEST, "Invalid Request")
         has_id = "id" in req
@@ -409,7 +445,7 @@ class McpServer:
             return None
         if method == "notifications/initialized":
             return _rpc_result(req_id, {})
-        return self._respond(req_id, method, params)
+        return self._respond(req_id, method, params, legacy)
 
     def handle_json(self, raw: bytes | str) -> str | None:
         """Parse and dispatch a raw JSON-RPC 2.0 payload; returns None for notifications."""

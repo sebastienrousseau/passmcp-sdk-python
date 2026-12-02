@@ -88,6 +88,7 @@ def test_notifications_and_json_parse_errors() -> None:
     parsed = json.loads(bad_raw)
     assert parsed["error"]["code"] == PARSE_ERROR
 
+    assert srv.handle_json('{"jsonrpc":"2.0","id":"i1","method":"initialize"}') is not None
     ping_raw = srv.handle_json('{"jsonrpc":"2.0","id":"p1","method":"ping"}')
     assert ping_raw is not None
     assert json.loads(ping_raw) == {"jsonrpc": "2.0", "id": "p1", "result": {}}
@@ -104,7 +105,7 @@ def test_sep_2164_missing_resource_errors_across_revisions() -> None:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "resources/read",
-            "params": {"uri": "docs://readme"},
+            "params": {"uri": "docs://readme", "_meta": STATELESS_META},
         }
     )
     assert ok_resp is not None
@@ -115,7 +116,7 @@ def test_sep_2164_missing_resource_errors_across_revisions() -> None:
             "jsonrpc": "2.0",
             "id": 2,
             "method": "resources/read",
-            "params": {"uri": "docs://missing"},
+            "params": {"uri": "docs://missing", "_meta": STATELESS_META},
         }
     )
     assert missing_current is not None
@@ -171,6 +172,7 @@ def test_sep_2549_cache_hints_validation_and_list_emission() -> None:
         lambda args: f"Summarize {args['topic']}",
     )
 
+    srv.handle_request({"jsonrpc": "2.0", "id": 0, "method": "initialize"})
     for method in (
         "tools/list",
         "resources/list",
@@ -228,6 +230,7 @@ def test_origin_guard_and_http_dispatch() -> None:
     )
     assert status_bad == 403
 
+    srv.handle_http('{"jsonrpc":"2.0","id":0,"method":"initialize"}')
     status_ok, body_ok = srv.handle_http(
         '{"jsonrpc":"2.0","id":1,"method":"ping"}',
         origin="https://app.example.com:8443",

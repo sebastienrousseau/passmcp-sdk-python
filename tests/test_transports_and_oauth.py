@@ -138,7 +138,8 @@ def test_stdio_framing_notifications_and_malformed_lines() -> None:
     frames = [json.loads(line) for line in out_buf.getvalue().splitlines()]
     assert len(frames) == 3
     assert frames[0]["error"]["code"] == PARSE_ERROR
-    assert frames[1] == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    # No initialize opened the legacy era, so a bare ping lacks its _meta.
+    assert frames[1]["error"]["code"] == INVALID_PARAMS
     assert frames[2]["result"]["resultType"] == "complete"
     assert frames[2]["result"]["_meta"]["io.modelcontextprotocol/serverInfo"] == {
         "name": "demo",
@@ -247,7 +248,7 @@ def test_streamable_http_stateless_headers_and_client() -> None:
     r_notif = handler.handle(
         HttpRequest(
             method="POST",
-            headers=auth_hdr,
+            headers={**auth_hdr, "MCP-Protocol-Version": "2026-07-28"},
             body=b'{"jsonrpc":"2.0","method":"notifications/initialized"}',
         )
     )
@@ -265,7 +266,7 @@ def test_streamable_http_stateless_headers_and_client() -> None:
     r_404 = handler.handle(
         HttpRequest(
             method="POST",
-            headers=auth_hdr,
+            headers={**auth_hdr, "MCP-Protocol-Version": "2026-07-28"},
             body=b'{"jsonrpc":"2.0","id":1,"method":"no/such/method"}',
         )
     )

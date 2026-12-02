@@ -32,11 +32,13 @@ from passmcp_sdk.oauth import (
 )
 from passmcp_sdk.server import McpServer, OriginGuard
 from passmcp_sdk.types import (
+    HEADER_MISMATCH,
     INVALID_PARAMS,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     REVISION_2026_07_28,
+    UNSUPPORTED_PROTOCOL_VERSION,
     JsonRpcError,
 )
 
@@ -53,24 +55,59 @@ def _extract_bearer_token(auth_header: str | None) -> str | None:
     return parts[1].strip()
 
 
-def _is_meta_error(server: McpServer, decoded: Mapping[str, Any]) -> bool:
-    """Report whether a -32602 answer was the 2026-07-28 missing-_meta refusal."""
+def _select_era(
+    server: McpServer, req: HttpRequest, decoded: Any
+) -> tuple[HttpResponse | None, bool | None]:
+    """Pick the era of one POST on a 2026-07-28 server, or refuse it.
+
+    ``initialize`` opens the legacy era and predates the version header.
+    Every other POST must name its version in ``MCP-Protocol-Version``
+    (400 + -32020 when absent); a version the server does not implement is
+    400 + -32022. A handshake version selects legacy semantics; 2026-07-28
+    holds the request to its ``_meta``. The era is never inferred from
+    another client's ``initialize``.
+    """
+    if server.revision != REVISION_2026_07_28 or not isinstance(decoded, Mapping):
+        return None, None
+    if decoded.get("method") == "initialize":
+        return None, True
+    req_id = decoded.get("id")
+    version = req.header("MCP-Protocol-Version")
+    if version is None:
+        body = _rpc_err_body(req_id, HEADER_MISMATCH, "MCP-Protocol-Version header is required")
+        return _json_response(400, body), False
+    if version not in server.supported_versions:
+        err = JsonRpcError(
+            UNSUPPORTED_PROTOCOL_VERSION,
+            "Unsupported protocol version",
+            {"supported": list(server.supported_versions), "requested": version},
+        )
+        return _json_response(400, {"jsonrpc": "2.0", "id": req_id, "error": err.to_wire()}), False
+    return None, version != REVISION_2026_07_28
+
+
+def _is_meta_error(server: McpServer, decoded: Mapping[str, Any], legacy: bool | None) -> bool:
+    """Report whether an error answer was the 2026-07-28 _meta refusal."""
     method = decoded.get("method")
     params = decoded.get("params")
     if not isinstance(method, str) or not isinstance(params, Mapping | None):
         return False
-    return server.request_meta_error(method, params or {}) is not None
+    return server.request_meta_error(method, params or {}, legacy=legacy) is not None
 
 
-def _rpc_http_status(server: McpServer, decoded: Any, rpc_resp: Mapping[str, Any]) -> int:
+def _rpc_http_status(
+    server: McpServer, decoded: Any, rpc_resp: Mapping[str, Any], legacy: bool | None
+) -> int:
     err = rpc_resp.get("error")
     if server.revision != REVISION_2026_07_28 or not isinstance(err, Mapping):
         return 200
     if err.get("code") == METHOD_NOT_FOUND:
         return 404
     # The route exists (else -32601) and _meta is checked before any handler
-    # runs, so a -32602 here with incomplete _meta is that refusal: HTTP 400.
-    if err.get("code") == INVALID_PARAMS and _is_meta_error(server, decoded):
+    # runs, so a -32602 or -32022 here from the _meta check is that refusal:
+    # HTTP 400.
+    meta_codes = (INVALID_PARAMS, UNSUPPORTED_PROTOCOL_VERSION)
+    if err.get("code") in meta_codes and _is_meta_error(server, decoded, legacy):
         return 400
     return 200
 
@@ -165,8 +202,8 @@ class StreamableHttpHandler:
             return err_resp, {}
         return None, ({"Mcp-Session-Id": sid} if sid else {})
 
-    def handle(self, req: HttpRequest) -> HttpResponse:
-        """Process an HttpRequest in-memory and return an HttpResponse."""
+    def _admit(self, req: HttpRequest) -> HttpResponse | None:
+        """Answer what is settled before the body is read: metadata, Origin, auth, verb."""
         metadata = self._serve_metadata(req)
         if metadata is not None:
             return metadata
@@ -181,20 +218,30 @@ class StreamableHttpHandler:
                 _rpc_err_body(None, INVALID_REQUEST, "Method Not Allowed"),
                 {"Allow": "POST"},
             )
+        return None
+
+    def handle(self, req: HttpRequest) -> HttpResponse:
+        """Process an HttpRequest in-memory and return an HttpResponse."""
+        refused = self._admit(req)
+        if refused is not None:
+            return refused
         try:
             decoded = json.loads(req.body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             return _json_response(400, _rpc_err_body(None, PARSE_ERROR, "Parse error"))
+        era_err, legacy = _select_era(self.server, req, decoded)
+        if era_err is not None:
+            return era_err
         mismatch = _check_stateless_headers(req, decoded)
         if mismatch is not None:
             return mismatch
         sess_err, resp_headers = self._check_session(req, decoded)
         if sess_err is not None:
             return sess_err
-        rpc_resp = self.server.handle_request(decoded)
+        rpc_resp = self.server.handle_request(decoded, legacy=legacy)
         if rpc_resp is None:
             return HttpResponse(status=202, headers=resp_headers, body=b"")
-        status = _rpc_http_status(self.server, decoded, rpc_resp)
+        status = _rpc_http_status(self.server, decoded, rpc_resp, legacy)
         return _json_response(status, rpc_resp, resp_headers)
 
     def to_wsgi(self) -> Callable[[dict[str, Any], Callable[..., Any]], Iterable[bytes]]:
@@ -304,8 +351,10 @@ class HttpClientTransport:
         if self.session_id:
             hdrs["Mcp-Session-Id"] = self.session_id
         method = payload.get("method")
+        if self.protocol_version and method != "initialize":
+            # Every POST after initialize names its version (2025-06-18 on).
+            hdrs["MCP-Protocol-Version"] = self.protocol_version
         if self.protocol_version == REVISION_2026_07_28 and isinstance(method, str):
-            hdrs["MCP-Protocol-Version"] = REVISION_2026_07_28
             hdrs["MCP-Method"] = method
             target = _target_name(payload)
             if target is not None:

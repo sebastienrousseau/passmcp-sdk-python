@@ -32,9 +32,21 @@ release stream with its first signed tag.
   `io.modelcontextprotocol/protocolVersion` in `params._meta`, any
   `server/discover`, and every request to a server that declares no older
   revision must also carry `io.modelcontextprotocol/clientCapabilities`, or it
-  is refused with `-32602` (HTTP `400`). Requests from 2025-era clients, which
-  send no `_meta`, are still answered while those revisions are declared.
-  `McpClient` now sends both keys on every request.
+  is refused with `-32602` (HTTP `400`). `McpClient` now sends both keys on
+  every request.
+- **Legacy semantics only after `initialize`**: a server that still declares
+  2025-era revisions served any request without `_meta` as handshake-era
+  traffic, so a modern client that forgot its `_meta` got an answer instead of
+  an error. As the 2026-07-28 versioning page requires, only a client that
+  opened with `initialize` gets legacy semantics: on stdio the server remembers
+  its `initialize`; over HTTP every POST but `initialize` must name its version
+  in `MCP-Protocol-Version` (missing: `400` with `-32020`), and a 2025-era
+  version there selects legacy semantics for that request. Another client's
+  `initialize` never opens the era for a request. A version the server does not
+  implement, in the header or in `_meta`, gets `-32022`
+  (`UNSUPPORTED_PROTOCOL_VERSION`, HTTP `400`) with `supported` and `requested`
+  in its data. `HttpClientTransport` built for a 2025-era revision now sends
+  `MCP-Protocol-Version` after `initialize`, as 2025-06-18 requires.
 - **Removed methods**: `initialize` and `ping` answer `-32601` when the server
   declares only `2026-07-28` in `supportedVersions`; unknown and removed methods
   are `-32601` before `_meta` is judged.
