@@ -39,7 +39,7 @@
 ## Install
 
 ```sh
-pip install passmcp-sdk==0.0.10
+pip install passmcp-sdk==0.0.11
 ```
 
 ---
@@ -60,7 +60,7 @@ pip install passmcp-sdk==0.0.10
 from pathlib import Path
 from passmcp_sdk import McpServer, Tool, parse_statement
 
-srv = McpServer(name="billing", version="0.0.10")
+srv = McpServer(name="billing", version="0.0.11")
 srv.register_tool(
     Tool(name="health", description="Read-only health probe", read_only_hint=True),
     lambda _args: "ok",
@@ -75,7 +75,7 @@ print(srv.name, st.score_grade)
 
 ## The passmcp-sdk-python ecosystem
 
-Every component is released at **0.0.10** and moves in lockstep: one version across the family, released together ([docs/ecosystem.md](https://github.com/sebastienrousseau/passmcp/blob/main/docs/ecosystem.md)).
+Every component is released at **0.0.11** and moves in lockstep: one version across the family, released together ([docs/ecosystem.md](https://github.com/sebastienrousseau/passmcp/blob/main/docs/ecosystem.md)).
 
 | Component | Purpose | Use case |
 | :--- | :--- | :--- |

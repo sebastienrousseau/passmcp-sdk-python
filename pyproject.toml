@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "passmcp-sdk"
-version = "0.0.10"
+version = "0.0.11"
 description = "Apache-2.0 Python MCP client and server SDK with capability-gated 2026-07-28 conformance and offline passmcp attestation verification."
 readme = "README.md"
 requires-python = ">=3.11"
