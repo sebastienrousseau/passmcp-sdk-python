@@ -24,6 +24,7 @@ from passmcp_sdk import (
     CacheHints,
     CallToolResult,
     HttpRequest,
+    JsonRpcError,
     McpClient,
     McpServer,
     OAuthError,
@@ -180,6 +181,27 @@ def test_stdio_in_memory_and_spawned_child_process() -> None:
         ][0]["text"]
         prompt = client.get_prompt("audit_summary", {"server_name": "billing"})
         assert "billing" in prompt["messages"][0]["content"]["text"]
+
+
+def test_stdio_close_is_best_effort_when_streams_are_already_gone() -> None:
+    # Writer: a pipe whose read end is closed, holding an unflushed frame,
+    # so close() hits BrokenPipeError as it does when the server exits first.
+    w_read, w_write = os.pipe()
+    os.close(w_read)
+    writer = io.TextIOWrapper(os.fdopen(w_write, "wb"), encoding="utf-8")
+    writer.write('{"jsonrpc":"2.0"')
+    # Reader: a stream whose descriptor is already closed underneath it.
+    r_read, r_write = os.pipe()
+    os.close(r_write)
+    reader = io.TextIOWrapper(os.fdopen(r_read, "rb"), encoding="utf-8")
+    os.close(r_read)
+
+    tr = StdioTransport.from_streams(writer, reader)
+    tr.close()
+
+    assert reader.closed
+    with pytest.raises(JsonRpcError, match="closed"):
+        tr({"jsonrpc": "2.0", "id": 1, "method": "ping"})
 
 
 @pytest.mark.parametrize(
