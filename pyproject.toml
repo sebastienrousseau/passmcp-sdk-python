@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: 2026 Sebastien Rousseau <sebastian.rousseau@gmail.com>
+# SPDX-FileCopyrightText: 2026 Sebastien Rousseau <sebastienrousseau@users.noreply.github.com>
 # SPDX-License-Identifier: Apache-2.0
 
 [build-system]
@@ -13,7 +13,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [
-  { name = "Sebastien Rousseau", email = "sebastian.rousseau@gmail.com" },
+  { name = "Sebastien Rousseau", email = "sebastienrousseau@users.noreply.github.com" },
 ]
 keywords = ["mcp", "model-context-protocol", "passmcp", "in-toto", "attestation"]
 classifiers = [
